@@ -50,7 +50,7 @@ fun FileActionDialog(
     onDownload: (() -> Unit)? = null,
     onSelect: (() -> Unit)? = null,
 ) {
-    val canLike = entry.kind == MediaKind.VIDEO || entry.kind == MediaKind.IMAGE
+    val canLike = entry.kind != MediaKind.OTHER
     val liked = Favorites.isFavorite(entry)
     val itemColors = ListItemDefaults.colors(containerColor = Color.Transparent)
     AlertDialog(

@@ -38,6 +38,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -184,6 +185,8 @@ fun PlayerScreen(
     // 화면 꾸미기 설정
     var hiddenItems by remember { mutableStateOf(PlayerPrefs.hiddenItems(prefs)) }
     var controlAlign by remember { mutableStateOf(PlayerPrefs.controlAlign(prefs)) }
+    var fabScale by remember { mutableFloatStateOf(PlayerPrefs.fabScale(prefs)) }
+    var ctrlScale by remember { mutableFloatStateOf(PlayerPrefs.ctrlScale(prefs)) }
     var settingsOpen by remember { mutableStateOf(false) }
     var brightnessMode by remember { mutableStateOf(PlayerPrefs.brightnessMode(prefs)) }
     var fixedBrightness by remember { mutableFloatStateOf(PlayerPrefs.fixedBrightness(prefs)) }
@@ -841,12 +844,14 @@ fun PlayerScreen(
                         onPrev = { goPrev(); touch() },
                         onNext = { goNext(); touch() },
                         onMoved = { touch() },
+                        scale = ctrlScale,
                     )
                 }
             }
         }
 
         FloatingOptions(
+            scale = fabScale,
             visible = controlsVisible,
             open = panelOpen,
             onOpenChange = { panelOpen = it; touch() },
@@ -924,6 +929,10 @@ fun PlayerScreen(
                     PlayerPrefs.setFixedBrightness(prefs, v)
                     setWindowBrightness(v)
                 },
+                fabScale = fabScale,
+                onFabScale = { fabScale = it; PlayerPrefs.setFabScale(prefs, it) },
+                ctrlScale = ctrlScale,
+                onCtrlScale = { ctrlScale = it; PlayerPrefs.setCtrlScale(prefs, it) },
                 onDismiss = { settingsOpen = false; touch() },
             )
         }
@@ -1176,6 +1185,7 @@ private fun FloatingControlBar(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onMoved: () -> Unit,
+    scale: Float,
 ) {
     // 기본은 화면 아래쪽 가운데(탐색 막대 바로 위).
     var fx by remember { mutableFloatStateOf(prefs.getFloat("ctrl_x", 0.5f)) }
@@ -1190,9 +1200,9 @@ private fun FloatingControlBar(
             Modifier
                 .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
                 .onSizeChanged { barSize = it }
-                .background(Color(0xCC202020), RoundedCornerShape(36.dp))
-                .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(36.dp))
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+                .background(Color(0xCC202020), RoundedCornerShape(10.dp * scale))
+                .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(10.dp * scale))
+                .padding(horizontal = 2.dp * scale, vertical = 2.dp * scale),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -1200,7 +1210,7 @@ private fun FloatingControlBar(
                 "옮기기",
                 tint = Color(0xAAFFFFFF),
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(34.dp * scale)
                     .pointerInput(w, h) {
                         detectDragGestures(
                             onDragEnd = { prefs.edit().putFloat("ctrl_x", fx).putFloat("ctrl_y", fy).apply() },
@@ -1211,10 +1221,34 @@ private fun FloatingControlBar(
                             onMoved()
                         }
                     }
-                    .padding(8.dp),
+                    .padding(7.dp * scale),
             )
-            ControlButtons(playing, hasPrev, hasNext, onPlayPause, onSkip, onPrev, onNext, gap = 2.dp)
+            SmallButton(Icons.Default.SkipPrevious, "이전", scale, hasPrev, onClick = onPrev)
+            SmallButton(Icons.Default.Replay10, "10초 뒤로", scale) { onSkip(-SKIP_MS) }
+            SmallButton(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "일시정지" else "재생", scale, big = true, onClick = onPlayPause)
+            SmallButton(Icons.Default.Forward10, "10초 앞으로", scale) { onSkip(SKIP_MS) }
+            SmallButton(Icons.Default.SkipNext, "다음", scale, hasNext, onClick = onNext)
         }
+    }
+}
+
+/** 플로팅 제어버튼용 작은 버튼. scale에 따라 칸과 아이콘 크기가 같이 바뀐다. */
+@Composable
+private fun SmallButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    scale: Float,
+    enabled: Boolean = true,
+    big: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(width = (if (big) 44.dp else 38.dp) * scale, height = 40.dp * scale)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, tint = barTint(enabled), modifier = Modifier.size((if (big) 32.dp else 24.dp) * scale))
     }
 }
 

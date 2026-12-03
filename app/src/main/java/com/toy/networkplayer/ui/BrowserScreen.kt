@@ -105,7 +105,12 @@ enum class SortOrder(val label: String) {
     NEWEST("최신 날짜순"),
     OLDEST("오래된 날짜순"),
     LARGEST("큰 파일순"),
-    SMALLEST("작은 파일순");
+    SMALLEST("작은 파일순"),
+    LONGEST("긴 영상순"),
+    SHORTEST("짧은 영상순");
+
+    /** 영상 길이를 알아야 정렬할 수 있는 기준인지. */
+    val needsDuration: Boolean get() = this == LONGEST || this == SHORTEST
 
     fun apply(list: List<SmbEntry>): List<SmbEntry> {
         val byName = compareBy(NaturalOrder) { e: SmbEntry -> e.name }
@@ -117,12 +122,17 @@ enum class SortOrder(val label: String) {
             // 폴더는 크기가 0이라 크기 정렬일 때는 이름순으로 둔다.
             LARGEST -> compareByDescending<SmbEntry> { it.size }.then(byName)
             SMALLEST -> compareBy<SmbEntry> { it.size }.then(byName)
+            // 길이를 아는 영상끼리 먼저 줄 세우고, 길이를 모르는 영상과 다른 파일은 뒤에 이름순으로.
+            LONGEST -> compareBy<SmbEntry> { knownDuration(it) <= 0 }.thenByDescending { knownDuration(it) }.then(byName)
+            SHORTEST -> compareBy<SmbEntry> { knownDuration(it) <= 0 }.thenBy { knownDuration(it) }.then(byName)
         }
         return list.sortedWith(compareBy<SmbEntry> { !it.isDirectory }.then(inner))
     }
 
     companion object {
         fun from(name: String?) = entries.firstOrNull { it.name == name } ?: NAME
+
+        private fun knownDuration(e: SmbEntry): Long = if (e.kind == MediaKind.VIDEO) WatchHistory.duration(e) else 0L
     }
 }
 
@@ -140,6 +150,10 @@ internal val VIEW_OPTIONS = listOf(
  */
 class BrowseMemory {
     var entries: List<SmbEntry>? = null
+    /** 펼쳐 보기 상태. null이면 저장된 설정을 따른다. */
+    var flat: Boolean? = null
+    var flatSubs: List<SmbEntry> = emptyList()
+    var flatDone = false
     var shuffled: List<SmbEntry>? = null
     val scroll = ScrollMemory()
 }
@@ -205,6 +219,9 @@ fun BrowserScreen(
     // 0 = 목록, 2~5 = 한 줄에 놓을 칸 수
     var columns by remember { mutableIntStateOf(prefs.getInt("columns", 3)) }
     var menuOpen by remember { mutableStateOf(false) }
+    val flatKey = "${server.id}|${server.share}|$path"
+    var flat by remember { mutableStateOf(server.share.isNotBlank() && (memory.flat ?: FlatView.isOn(prefs, flatKey))) }
+    var flatProgress by remember { mutableStateOf<String?>(null) }
     var sort by remember { mutableStateOf(SortOrder.from(prefs.getString("sort", null))) }
     // 꾹 누른 파일(메뉴), 이름 바꾸는 중인 파일, 지우기 확인 중인 파일
     var actionTarget by remember { mutableStateOf<SmbEntry?>(null) }
@@ -231,6 +248,11 @@ fun BrowserScreen(
     }
     val scope = rememberCoroutineScope()
     val startDownload = rememberDownloadStarter()
+    val durationProbe = rememberDurationProbe(
+        server,
+        (state as? LoadState.Loaded)?.entries,
+        active = sort.needsDuration && server.share.isNotBlank(),
+    )
 
     fun runShuffle(all: List<SmbEntry>, options: ShuffleOptions) {
         shuffleOptions = options
@@ -268,6 +290,17 @@ fun BrowserScreen(
     fun setColumns(c: Int) {
         columns = c
         prefs.edit().putInt("columns", c).apply()
+        menuOpen = false
+    }
+
+    fun setFlat(on: Boolean) {
+        flat = on
+        memory.flat = on
+        FlatView.set(prefs, flatKey, on)
+        memory.entries = null
+        memory.flatDone = false
+        shuffled = null
+        selection = null
         menuOpen = false
     }
 
@@ -346,9 +379,44 @@ fun BrowserScreen(
 
     LaunchedEffect(shuffled) { memory.shuffled = shuffled }
 
-    LaunchedEffect(server, path, reload) {
-        if (reload == 0 && memory.entries != null) return@LaunchedEffect
-        state = LoadState.Loading
+    LaunchedEffect(server, path, reload, flat) {
+        if (reload == 0 && memory.entries != null && (!flat || memory.flatDone)) return@LaunchedEffect
+        // 펼쳐 보기를 새로고침할 때는 지금 목록을 그대로 둔 채 뒤에서 다시 훑는다.
+        if (!(flat && memory.entries != null)) state = LoadState.Loading
+        if (flat) {
+            // 하위 폴더까지 훑으며 찾는 대로 목록에 보여준다.
+            memory.flatDone = false
+            // 지난번에 훑은 목록이 있으면 먼저 보여주고, 뒤에서 새로 훑어 바꿔 끼운다.
+            // 새로고침(reload)이 아니면 저장된 목록을 쓰고, 30분 안에 훑은 것이면 다시 훑지 않는다.
+            val cached = if (memory.entries == null && reload == 0) FlatView.loadCache(flatKey) else null
+            if (cached != null) {
+                memory.entries = cached.videos
+                memory.flatSubs = cached.subtitles
+                state = LoadState.Loaded(cached.videos)
+            }
+            if (cached != null && FlatView.isFresh(cached)) {
+                memory.flatDone = true
+                return@LaunchedEffect
+            }
+            // 이미 보여주는 목록(저장된 것이나 새로고침 전 것)이 있으면 다 훑을 때까지 그대로 둔다.
+            val holding = memory.entries != null
+            try {
+                val r = FlatView.scan(path, { SmbRepository.list(server, it) }) { r, done ->
+                    if (!done) flatProgress = "새로 확인 중 · 폴더 ${r.folders}개 · 영상 ${r.videos.size}개"
+                    // 지난번 목록을 보여주는 중이면 다 훑을 때까지 그대로 둔다(목록이 줄었다 늘었다 하지 않게).
+                    if (holding && !done) return@scan
+                    memory.entries = r.videos
+                    memory.flatSubs = r.subtitles
+                    state = LoadState.Loaded(r.videos)
+                }
+                val err = r.rootError
+                if (err == null) FlatView.saveCache(flatKey, r)
+                if (err != null && r.videos.isEmpty()) state = LoadState.Failed(err.describe()) else memory.flatDone = true
+            } finally {
+                flatProgress = null
+            }
+            return@LaunchedEffect
+        }
         state = runCatching {
             if (server.share.isBlank()) {
                 // 공유 이름 없이 저장한 PC: 공유 폴더 목록을 첫 화면으로 보여준다.
@@ -427,6 +495,11 @@ fun BrowserScreen(
                                         onClick = { setSort(o) },
                                     )
                                 }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(if (flat) "✓ 하위 폴더 영상 펼쳐 보기" else "   하위 폴더 영상 펼쳐 보기") },
+                                    onClick = { setFlat(!flat) },
+                                )
                             }
                             if (server.share.isNotBlank()) {
                                 HorizontalDivider()
@@ -468,7 +541,7 @@ fun BrowserScreen(
                 }
                 is LoadState.Loaded -> {
                     if (s.entries.isEmpty()) {
-                        Text("빈 폴더예요", Modifier.align(Alignment.Center))
+                        if (flatProgress == null) Text(if (flat) "하위 폴더까지 영상이 없어요" else "빈 폴더예요", Modifier.align(Alignment.Center))
                     }
                     if (shuffleDialog) {
                         ShuffleDialog(
@@ -480,12 +553,12 @@ fun BrowserScreen(
                             onShuffle = { shuffleDialog = false; runShuffle(s.entries, it) },
                         )
                     }
-                    val sorted = remember(s.entries, sort) { if (server.share.isBlank()) s.entries else sort.apply(s.entries) }
+                    val sorted = remember(s.entries, sort, durationProbe.tick) { if (server.share.isBlank()) s.entries else sort.apply(s.entries) }
                     val shown = shuffled ?: sorted
                     val images = sorted.filter { it.kind == MediaKind.IMAGE }
                     // 랜덤 정렬 중이면 섞인 순서 그대로 이어서 재생된다.
                     val videos = shown.filter { it.kind == MediaKind.VIDEO }
-                    val subtitles = s.entries.filter { it.isSubtitle }
+                    val subtitles = if (flat) memory.flatSubs else s.entries.filter { it.isSubtitle }
                     val toggle: (SmbEntry) -> Unit = { e ->
                         val k = selectKey(e)
                         selection = selection?.let { if (k in it) it - k else it + k }
@@ -531,12 +604,8 @@ fun BrowserScreen(
                         if (working) {
                             androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
-                        shuffleProgress?.let { msg ->
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 10.dp))
-                            }
-                        }
+                        if (flat) FlatBar(count = s.entries.size, scanning = flatProgress, onOff = { setFlat(false) })
+                        (shuffleProgress ?: durationProbe.progress)?.let { ProgressLine(it) }
                         shuffled?.let { list ->
                             ShuffleBar(
                                 count = list.size,
@@ -558,7 +627,12 @@ fun BrowserScreen(
                                             else -> null
                                         },
                                         headlineContent = { Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                                        supportingContent = if (e.isDirectory) null else { { Text(sizeAndDuration(e)) } },
+                                        supportingContent = if (e.isDirectory) null else {
+                                            {
+                                                val folder = if (flat) FlatView.relativeFolder(path, e, server.separator) else ""
+                                                Text(if (folder.isEmpty()) sizeAndDuration(e) else "$folder · ${sizeAndDuration(e)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        },
                                     )
                                 }
                             }
@@ -757,9 +831,9 @@ fun formatDuration(ms: Long): String {
 
 val HEART = Color(0xFFFF4D6D)
 
-/** 사진·영상만 좋아요를 누를 수 있다. 눌렀다는 걸 진동과 짧은 안내로 알려준다. */
+/** 사진·영상·폴더만 좋아요를 누를 수 있다. 눌렀다는 걸 진동과 짧은 안내로 알려준다. */
 fun toggleFavorite(context: Context, server: ServerConfig, e: SmbEntry) {
-    if (e.kind != MediaKind.VIDEO && e.kind != MediaKind.IMAGE) return
+    if (e.kind == MediaKind.OTHER) return
     val on = Favorites.toggle(server, e)
     (context as? android.app.Activity)?.window?.decorView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
     Toast.makeText(context, if (on) "♥ 좋아요" else "좋아요 취소", Toast.LENGTH_SHORT).show()

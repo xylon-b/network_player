@@ -88,6 +88,7 @@ class FloatingActions(
  */
 @Composable
 fun FloatingOptions(
+    scale: Float,
     visible: Boolean,
     open: Boolean,
     onOpenChange: (Boolean) -> Unit,
@@ -106,15 +107,17 @@ fun FloatingOptions(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
-        val fab = with(density) { 56.dp.toPx() }
-        val gap = with(density) { 12.dp.toPx() }
-        val fabX = (fx * w - fab / 2).coerceIn(0f, w - fab)
-        val fabY = (fy * h - fab / 2).coerceIn(0f, h - fab)
+        // 작은 네모 버튼. 크기는 플레이어 설정에서 배율로 바꾼다.
+        val fabW = with(density) { (FAB_W * scale).toPx() }
+        val fabH = with(density) { (FAB_H * scale).toPx() }
+        val gap = with(density) { 10.dp.toPx() }
+        val fabX = (fx * w - fabW / 2).coerceIn(0f, w - fabW)
+        val fabY = (fy * h - fabH / 2).coerceIn(0f, h - fabH)
 
         if (open) {
             // 버튼이 오른쪽에 있으면 패널을 왼쪽에, 왼쪽에 있으면 오른쪽에 연다.
-            val px = if (fx > 0.5f) fabX - gap - panelSize.width else fabX + fab + gap
-            val py = (fabY + fab / 2 - panelSize.height / 2).coerceIn(0f, (h - panelSize.height).coerceAtLeast(0f))
+            val px = if (fx > 0.5f) fabX - gap - panelSize.width else fabX + fabW + gap
+            val py = (fabY + fabH / 2 - panelSize.height / 2).coerceIn(0f, (h - panelSize.height).coerceAtLeast(0f))
             Panel(
                 actions = actions,
                 modifier = Modifier
@@ -126,9 +129,9 @@ fun FloatingOptions(
         Box(
             Modifier
                 .offset { IntOffset(fabX.roundToInt(), fabY.roundToInt()) }
-                .size(56.dp)
-                .background(Color(0xCC202020), CircleShape)
-                .border(1.dp, Color(0x55FFFFFF), CircleShape)
+                .size(FAB_W * scale, FAB_H * scale)
+                .background(Color(0xCC202020), RoundedCornerShape(9.dp * scale))
+                .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(9.dp * scale))
                 .pointerInput(w, h) {
                     detectDragGestures(
                         onDragEnd = { prefs.edit().putFloat("fab_x", fx).putFloat("fab_y", fy).apply() },
@@ -141,7 +144,7 @@ fun FloatingOptions(
                 .clickable { onOpenChange(!open) },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(if (open) Icons.Default.Close else Icons.Default.Tune, "옵션", tint = Color.White)
+            Icon(if (open) Icons.Default.Close else Icons.Default.Tune, "옵션", tint = Color.White, modifier = Modifier.size(22.dp * scale))
         }
     }
 }
@@ -195,6 +198,9 @@ private fun ItemButton(item: PanelItem, a: FloatingActions) {
         )
     }
 }
+
+private val FAB_W = 48.dp
+private val FAB_H = 34.dp
 
 private val SHUFFLE_ON = Color(0xFF4FC3F7)
 
