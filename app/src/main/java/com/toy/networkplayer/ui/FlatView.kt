@@ -45,7 +45,12 @@ object FlatView {
         prefs.edit().putStringSet(KEY, set).apply()
     }
 
-    class Result(val videos: List<SmbEntry>, val subtitles: List<SmbEntry>, val folders: Int, val rootError: Throwable?)
+    class Result(val videos: List<SmbEntry>, val subtitles: List<SmbEntry>, val folders: Int, val rootError: Throwable?, val savedAt: Long = 0L)
+
+    /** 저장한 목록이 이보다 새것이면 다시 훑지 않고 그대로 쓴다. 새로고침을 누르면 언제든 다시 훑는다. */
+    const val FRESH_MS = 30 * 60 * 1000L
+
+    fun isFresh(r: Result) = System.currentTimeMillis() - r.savedAt < FRESH_MS
 
     /** 동시에 읽을 폴더 수. 폴더 하나 읽는 데 대부분 네트워크 왕복을 기다리는 시간이라 여러 개를 같이 읽으면 훨씬 빠르다. */
     private const val PARALLEL = 8
@@ -106,14 +111,14 @@ object FlatView {
             val f = cacheFile(key)?.takeIf { it.exists() } ?: return@runCatching null
             val o = JSONObject(f.readText())
             if (o.optString("key") != key.lowercase()) return@runCatching null
-            Result(read(o.getJSONArray("v")), read(o.getJSONArray("s")), o.optInt("f"), null)
+            Result(read(o.getJSONArray("v")), read(o.getJSONArray("s")), o.optInt("f"), null, o.optLong("t"))
         }.getOrNull()
     }
 
     suspend fun saveCache(key: String, r: Result) = withContext(Dispatchers.IO) {
         runCatching {
             val f = cacheFile(key) ?: return@runCatching
-            val o = JSONObject().put("key", key.lowercase()).put("v", write(r.videos)).put("s", write(r.subtitles)).put("f", r.folders)
+            val o = JSONObject().put("key", key.lowercase()).put("v", write(r.videos)).put("s", write(r.subtitles)).put("f", r.folders).put("t", System.currentTimeMillis())
             val tmp = File(f.path + ".tmp")
             tmp.writeText(o.toString())
             tmp.renameTo(f)

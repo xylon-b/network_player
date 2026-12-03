@@ -186,11 +186,9 @@ fun LocalBrowserScreen(
         flat = on
         memory.flat = on
         FlatView.set(prefs, flatKey, on)
-        if (!on) FlatView.clearCache(flatKey)
         memory.entries = null
         memory.flatDone = false
         menuOpen = false
-        reload++
     }
     var actionTarget by remember { mutableStateOf<SmbEntry?>(null) }
     var renameTarget by remember { mutableStateOf<SmbEntry?>(null) }
@@ -302,23 +300,30 @@ fun LocalBrowserScreen(
         working = false
     }
 
-    LaunchedEffect(path, reload, showHidden) {
+    LaunchedEffect(path, reload, showHidden, flat) {
         if (reload == 0 && memory.entries != null && (!flat || memory.flatDone)) return@LaunchedEffect
         if (memory.entries == null) state = LocalState.Loading
         if (flat) {
             memory.flatDone = false
             // 지난번에 훑은 목록이 있으면 먼저 보여주고, 뒤에서 새로 훑어 바꿔 끼운다.
-            val cached = if (memory.entries == null) FlatView.loadCache(flatKey) else null
+            // 새로고침(reload)이 아니면 저장된 목록을 쓰고, 30분 안에 훑은 것이면 다시 훑지 않는다.
+            val cached = if (memory.entries == null && reload == 0) FlatView.loadCache(flatKey) else null
             if (cached != null) {
                 memory.entries = cached.videos
                 memory.flatSubs = cached.subtitles
                 state = LocalState.Loaded(cached.videos)
             }
+            if (cached != null && FlatView.isFresh(cached)) {
+                memory.flatDone = true
+                return@LaunchedEffect
+            }
+            // 이미 보여주는 목록(저장된 것이나 새로고침 전 것)이 있으면 다 훑을 때까지 그대로 둔다.
+            val holding = memory.entries != null
             try {
                 val r = FlatView.scan(path, { LocalFiles.list(it, showHidden) }) { r, done ->
                     if (!done) flatProgress = "새로 확인 중 · 폴더 ${r.folders}개 · 영상 ${r.videos.size}개"
                     // 지난번 목록을 보여주는 중이면 다 훑을 때까지 그대로 둔다(목록이 줄었다 늘었다 하지 않게).
-                    if (cached != null && !done) return@scan
+                    if (holding && !done) return@scan
                     memory.entries = r.videos
                     memory.flatSubs = r.subtitles
                     state = LocalState.Loaded(r.videos)
