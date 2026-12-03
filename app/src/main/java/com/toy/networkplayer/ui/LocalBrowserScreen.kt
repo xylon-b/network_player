@@ -174,6 +174,7 @@ fun LocalBrowserScreen(
     var columns by remember { mutableIntStateOf(prefs.getInt("local_columns", 0)) }
     var sort by remember { mutableStateOf(SortOrder.from(prefs.getString("local_sort", null))) }
     var showHidden by remember { mutableStateOf(prefs.getBoolean("local_hidden", false)) }
+    val durationProbe = rememberDurationProbe(server, (state as? LocalState.Loaded)?.entries, active = sort.needsDuration)
     var menuOpen by remember { mutableStateOf(false) }
     var actionTarget by remember { mutableStateOf<SmbEntry?>(null) }
     var renameTarget by remember { mutableStateOf<SmbEntry?>(null) }
@@ -383,7 +384,7 @@ fun LocalBrowserScreen(
                     }
                     is LocalState.Loaded -> {
                         if (s.entries.isEmpty()) Text("빈 폴더예요", Modifier.align(Alignment.Center))
-                        val shown = remember(s.entries, sort) { sort.apply(s.entries) }
+                        val shown = remember(s.entries, sort, durationProbe.tick) { sort.apply(s.entries) }
                         val images = shown.filter { it.kind == MediaKind.IMAGE }
                         val videos = shown.filter { it.kind == MediaKind.VIDEO }
                         val subtitles = s.entries.filter { it.isSubtitle }
@@ -408,6 +409,7 @@ fun LocalBrowserScreen(
                         }
                         Column(Modifier.fillMaxSize()) {
                             if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            durationProbe.progress?.let { ProgressLine(it) }
                             if (columns == 0) {
                                 LazyColumn(Modifier.fillMaxSize(), state = rememberListState(memory.scroll)) {
                                     items(shown, key = { it.path }) { e ->

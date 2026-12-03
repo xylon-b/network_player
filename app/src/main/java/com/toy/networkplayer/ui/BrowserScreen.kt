@@ -105,7 +105,12 @@ enum class SortOrder(val label: String) {
     NEWEST("최신 날짜순"),
     OLDEST("오래된 날짜순"),
     LARGEST("큰 파일순"),
-    SMALLEST("작은 파일순");
+    SMALLEST("작은 파일순"),
+    LONGEST("긴 영상순"),
+    SHORTEST("짧은 영상순");
+
+    /** 영상 길이를 알아야 정렬할 수 있는 기준인지. */
+    val needsDuration: Boolean get() = this == LONGEST || this == SHORTEST
 
     fun apply(list: List<SmbEntry>): List<SmbEntry> {
         val byName = compareBy(NaturalOrder) { e: SmbEntry -> e.name }
@@ -117,12 +122,17 @@ enum class SortOrder(val label: String) {
             // 폴더는 크기가 0이라 크기 정렬일 때는 이름순으로 둔다.
             LARGEST -> compareByDescending<SmbEntry> { it.size }.then(byName)
             SMALLEST -> compareBy<SmbEntry> { it.size }.then(byName)
+            // 길이를 아는 영상끼리 먼저 줄 세우고, 길이를 모르는 영상과 다른 파일은 뒤에 이름순으로.
+            LONGEST -> compareBy<SmbEntry> { knownDuration(it) <= 0 }.thenByDescending { knownDuration(it) }.then(byName)
+            SHORTEST -> compareBy<SmbEntry> { knownDuration(it) <= 0 }.thenBy { knownDuration(it) }.then(byName)
         }
         return list.sortedWith(compareBy<SmbEntry> { !it.isDirectory }.then(inner))
     }
 
     companion object {
         fun from(name: String?) = entries.firstOrNull { it.name == name } ?: NAME
+
+        private fun knownDuration(e: SmbEntry): Long = if (e.kind == MediaKind.VIDEO) WatchHistory.duration(e) else 0L
     }
 }
 
@@ -231,6 +241,11 @@ fun BrowserScreen(
     }
     val scope = rememberCoroutineScope()
     val startDownload = rememberDownloadStarter()
+    val durationProbe = rememberDurationProbe(
+        server,
+        (state as? LoadState.Loaded)?.entries,
+        active = sort.needsDuration && server.share.isNotBlank(),
+    )
 
     fun runShuffle(all: List<SmbEntry>, options: ShuffleOptions) {
         shuffleOptions = options
@@ -480,7 +495,7 @@ fun BrowserScreen(
                             onShuffle = { shuffleDialog = false; runShuffle(s.entries, it) },
                         )
                     }
-                    val sorted = remember(s.entries, sort) { if (server.share.isBlank()) s.entries else sort.apply(s.entries) }
+                    val sorted = remember(s.entries, sort, durationProbe.tick) { if (server.share.isBlank()) s.entries else sort.apply(s.entries) }
                     val shown = shuffled ?: sorted
                     val images = sorted.filter { it.kind == MediaKind.IMAGE }
                     // 랜덤 정렬 중이면 섞인 순서 그대로 이어서 재생된다.
@@ -531,12 +546,7 @@ fun BrowserScreen(
                         if (working) {
                             androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
-                        shuffleProgress?.let { msg ->
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 10.dp))
-                            }
-                        }
+                        (shuffleProgress ?: durationProbe.progress)?.let { ProgressLine(it) }
                         shuffled?.let { list ->
                             ShuffleBar(
                                 count = list.size,
