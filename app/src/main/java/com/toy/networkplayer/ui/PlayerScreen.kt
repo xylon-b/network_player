@@ -1223,11 +1223,11 @@ private fun FloatingControlBar(
                     }
                     .padding(7.dp * scale),
             )
-            SmallButton(Icons.Default.SkipPrevious, "이전", scale, hasPrev, onPrev)
+            SmallButton(Icons.Default.SkipPrevious, "이전", scale, hasPrev, onClick = onPrev)
             SmallButton(Icons.Default.Replay10, "10초 뒤로", scale) { onSkip(-SKIP_MS) }
             SmallButton(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "일시정지" else "재생", scale, big = true, onClick = onPlayPause)
             SmallButton(Icons.Default.Forward10, "10초 앞으로", scale) { onSkip(SKIP_MS) }
-            SmallButton(Icons.Default.SkipNext, "다음", scale, hasNext, onNext)
+            SmallButton(Icons.Default.SkipNext, "다음", scale, hasNext, onClick = onNext)
         }
     }
 }
