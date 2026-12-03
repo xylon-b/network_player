@@ -150,6 +150,10 @@ internal val VIEW_OPTIONS = listOf(
  */
 class BrowseMemory {
     var entries: List<SmbEntry>? = null
+    /** 펼쳐 보기 상태. null이면 저장된 설정을 따른다. */
+    var flat: Boolean? = null
+    var flatSubs: List<SmbEntry> = emptyList()
+    var flatDone = false
     var shuffled: List<SmbEntry>? = null
     val scroll = ScrollMemory()
 }
@@ -215,6 +219,9 @@ fun BrowserScreen(
     // 0 = 목록, 2~5 = 한 줄에 놓을 칸 수
     var columns by remember { mutableIntStateOf(prefs.getInt("columns", 3)) }
     var menuOpen by remember { mutableStateOf(false) }
+    val flatKey = "${server.id}|${server.share}|$path"
+    var flat by remember { mutableStateOf(server.share.isNotBlank() && (memory.flat ?: FlatView.isOn(prefs, flatKey))) }
+    var flatProgress by remember { mutableStateOf<String?>(null) }
     var sort by remember { mutableStateOf(SortOrder.from(prefs.getString("sort", null))) }
     // 꾹 누른 파일(메뉴), 이름 바꾸는 중인 파일, 지우기 확인 중인 파일
     var actionTarget by remember { mutableStateOf<SmbEntry?>(null) }
@@ -284,6 +291,18 @@ fun BrowserScreen(
         columns = c
         prefs.edit().putInt("columns", c).apply()
         menuOpen = false
+    }
+
+    fun setFlat(on: Boolean) {
+        flat = on
+        memory.flat = on
+        FlatView.set(prefs, flatKey, on)
+        memory.entries = null
+        memory.flatDone = false
+        shuffled = null
+        selection = null
+        menuOpen = false
+        reload++
     }
 
     fun setSort(o: SortOrder) {
@@ -362,8 +381,25 @@ fun BrowserScreen(
     LaunchedEffect(shuffled) { memory.shuffled = shuffled }
 
     LaunchedEffect(server, path, reload) {
-        if (reload == 0 && memory.entries != null) return@LaunchedEffect
+        if (reload == 0 && memory.entries != null && (!flat || memory.flatDone)) return@LaunchedEffect
         state = LoadState.Loading
+        if (flat) {
+            // 하위 폴더까지 훑으며 찾는 대로 목록에 보여준다.
+            memory.flatDone = false
+            try {
+                val r = FlatView.scan(path, { SmbRepository.list(server, it) }) { r, done ->
+                    if (!done) flatProgress = "하위 폴더 확인 중 · 폴더 ${r.folders}개 · 영상 ${r.videos.size}개"
+                    memory.entries = r.videos
+                    memory.flatSubs = r.subtitles
+                    state = LoadState.Loaded(r.videos)
+                }
+                val err = r.rootError
+                if (err != null && r.videos.isEmpty()) state = LoadState.Failed(err.describe()) else memory.flatDone = true
+            } finally {
+                flatProgress = null
+            }
+            return@LaunchedEffect
+        }
         state = runCatching {
             if (server.share.isBlank()) {
                 // 공유 이름 없이 저장한 PC: 공유 폴더 목록을 첫 화면으로 보여준다.
@@ -442,6 +478,11 @@ fun BrowserScreen(
                                         onClick = { setSort(o) },
                                     )
                                 }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(if (flat) "✓ 하위 폴더 영상 펼쳐 보기" else "   하위 폴더 영상 펼쳐 보기") },
+                                    onClick = { setFlat(!flat) },
+                                )
                             }
                             if (server.share.isNotBlank()) {
                                 HorizontalDivider()
@@ -483,7 +524,7 @@ fun BrowserScreen(
                 }
                 is LoadState.Loaded -> {
                     if (s.entries.isEmpty()) {
-                        Text("빈 폴더예요", Modifier.align(Alignment.Center))
+                        if (flatProgress == null) Text(if (flat) "하위 폴더까지 영상이 없어요" else "빈 폴더예요", Modifier.align(Alignment.Center))
                     }
                     if (shuffleDialog) {
                         ShuffleDialog(
@@ -500,7 +541,7 @@ fun BrowserScreen(
                     val images = sorted.filter { it.kind == MediaKind.IMAGE }
                     // 랜덤 정렬 중이면 섞인 순서 그대로 이어서 재생된다.
                     val videos = shown.filter { it.kind == MediaKind.VIDEO }
-                    val subtitles = s.entries.filter { it.isSubtitle }
+                    val subtitles = if (flat) memory.flatSubs else s.entries.filter { it.isSubtitle }
                     val toggle: (SmbEntry) -> Unit = { e ->
                         val k = selectKey(e)
                         selection = selection?.let { if (k in it) it - k else it + k }
@@ -546,6 +587,7 @@ fun BrowserScreen(
                         if (working) {
                             androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
+                        if (flat) FlatBar(count = s.entries.size, scanning = flatProgress, onOff = { setFlat(false) })
                         (shuffleProgress ?: durationProbe.progress)?.let { ProgressLine(it) }
                         shuffled?.let { list ->
                             ShuffleBar(
@@ -568,7 +610,12 @@ fun BrowserScreen(
                                             else -> null
                                         },
                                         headlineContent = { Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                                        supportingContent = if (e.isDirectory) null else { { Text(sizeAndDuration(e)) } },
+                                        supportingContent = if (e.isDirectory) null else {
+                                            {
+                                                val folder = if (flat) FlatView.relativeFolder(path, e, server.separator) else ""
+                                                Text(if (folder.isEmpty()) sizeAndDuration(e) else "$folder · ${sizeAndDuration(e)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        },
                                     )
                                 }
                             }

@@ -98,6 +98,9 @@ import java.io.File
 /** 내 폰 폴더 화면이 다른 화면에 갔다 와도 그대로 보이도록 들고 있는 것들. */
 class LocalMemory {
     var entries: List<SmbEntry>? = null
+    var flat: Boolean? = null
+    var flatSubs: List<SmbEntry> = emptyList()
+    var flatDone = false
     val scroll = ScrollMemory()
 
     /** 옮길 폴더를 고르고 돌아왔을 때 처리할 이동. (옮길 항목, 옮길 폴더) */
@@ -176,6 +179,18 @@ fun LocalBrowserScreen(
     var showHidden by remember { mutableStateOf(prefs.getBoolean("local_hidden", false)) }
     val durationProbe = rememberDurationProbe(server, (state as? LocalState.Loaded)?.entries, active = sort.needsDuration)
     var menuOpen by remember { mutableStateOf(false) }
+    val flatKey = "local|$path"
+    var flat by remember { mutableStateOf(memory.flat ?: FlatView.isOn(prefs, flatKey)) }
+    var flatProgress by remember { mutableStateOf<String?>(null) }
+    fun setFlat(on: Boolean) {
+        flat = on
+        memory.flat = on
+        FlatView.set(prefs, flatKey, on)
+        memory.entries = null
+        memory.flatDone = false
+        menuOpen = false
+        reload++
+    }
     var actionTarget by remember { mutableStateOf<SmbEntry?>(null) }
     var renameTarget by remember { mutableStateOf<SmbEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<SmbEntry?>(null) }
@@ -287,8 +302,24 @@ fun LocalBrowserScreen(
     }
 
     LaunchedEffect(path, reload, showHidden) {
-        if (reload == 0 && memory.entries != null) return@LaunchedEffect
+        if (reload == 0 && memory.entries != null && (!flat || memory.flatDone)) return@LaunchedEffect
         if (memory.entries == null) state = LocalState.Loading
+        if (flat) {
+            memory.flatDone = false
+            try {
+                val r = FlatView.scan(path, { LocalFiles.list(it, showHidden) }) { r, done ->
+                    if (!done) flatProgress = "하위 폴더 확인 중 · 폴더 ${r.folders}개 · 영상 ${r.videos.size}개"
+                    memory.entries = r.videos
+                    memory.flatSubs = r.subtitles
+                    state = LocalState.Loaded(r.videos)
+                }
+                val err = r.rootError
+                if (err != null && r.videos.isEmpty()) state = LocalState.Failed(err.describe()) else memory.flatDone = true
+            } finally {
+                flatProgress = null
+            }
+            return@LaunchedEffect
+        }
         state = runCatching { LocalFiles.list(path, showHidden) }
             .fold({ memory.entries = it; LocalState.Loaded(it) }, { LocalState.Failed(it.describe()) })
     }
@@ -352,6 +383,11 @@ fun LocalBrowserScreen(
                             }
                             HorizontalDivider()
                             DropdownMenuItem(
+                                text = { Text(if (flat) "✓ 하위 폴더 영상 펼쳐 보기" else "   하위 폴더 영상 펼쳐 보기") },
+                                onClick = { setFlat(!flat) },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
                                 text = { Text("   여러 개 선택") },
                                 onClick = { menuOpen = false; selection = emptySet() },
                             )
@@ -383,11 +419,11 @@ fun LocalBrowserScreen(
                         Button(onClick = { reload++ }) { Text("다시 시도") }
                     }
                     is LocalState.Loaded -> {
-                        if (s.entries.isEmpty()) Text("빈 폴더예요", Modifier.align(Alignment.Center))
+                        if (s.entries.isEmpty() && flatProgress == null) Text(if (flat) "하위 폴더까지 영상이 없어요" else "빈 폴더예요", Modifier.align(Alignment.Center))
                         val shown = remember(s.entries, sort, durationProbe.tick) { sort.apply(s.entries) }
                         val images = shown.filter { it.kind == MediaKind.IMAGE }
                         val videos = shown.filter { it.kind == MediaKind.VIDEO }
-                        val subtitles = s.entries.filter { it.isSubtitle }
+                        val subtitles = if (flat) memory.flatSubs else s.entries.filter { it.isSubtitle }
                         val toggle: (SmbEntry) -> Unit = { e ->
                             selection = selection?.let { if (e.path in it) it - e.path else it + e.path }
                         }
@@ -409,6 +445,7 @@ fun LocalBrowserScreen(
                         }
                         Column(Modifier.fillMaxSize()) {
                             if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            if (flat) FlatBar(count = s.entries.size, scanning = flatProgress, onOff = { setFlat(false) })
                             durationProbe.progress?.let { ProgressLine(it) }
                             if (columns == 0) {
                                 LazyColumn(Modifier.fillMaxSize(), state = rememberListState(memory.scroll)) {
@@ -425,6 +462,7 @@ fun LocalBrowserScreen(
                                             supportingContent = {
                                                 Text(
                                                     buildString {
+                                                        if (flat) FlatView.relativeFolder(path, e, '/').takeIf { it.isNotEmpty() }?.let { append(it).append(" · ") }
                                                         append(formatDate(e.modified))
                                                         if (!e.isDirectory) append(" · ").append(sizeAndDuration(e))
                                                     },
