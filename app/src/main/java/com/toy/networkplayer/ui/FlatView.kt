@@ -1,6 +1,16 @@
 package com.toy.networkplayer.ui
 
+import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,9 +47,12 @@ object FlatView {
 
     class Result(val videos: List<SmbEntry>, val subtitles: List<SmbEntry>, val folders: Int, val rootError: Throwable?)
 
+    /** 동시에 읽을 폴더 수. 폴더 하나 읽는 데 대부분 네트워크 왕복을 기다리는 시간이라 여러 개를 같이 읽으면 훨씬 빠르다. */
+    private const val PARALLEL = 8
+
     /**
-     * root부터 아래 폴더를 차례로 훑어 영상과 자막을 모은다. 읽을 수 없는 하위 폴더는 건너뛴다.
-     * 훑는 동안 onUpdate로 지금까지 찾은 것을 알려준다.
+     * root부터 아래 폴더를 여러 개씩 동시에 훑어 영상과 자막을 모은다. 읽을 수 없는 하위 폴더는 건너뛴다.
+     * 훑는 동안 onUpdate로 지금까지 찾은 것을 알려준다. 부른 쪽의 스레드(화면 스레드)에서 모은다.
      */
     suspend fun scan(
         root: String,
@@ -48,30 +61,76 @@ object FlatView {
     ): Result {
         val videos = ArrayList<SmbEntry>()
         val subs = ArrayList<SmbEntry>()
-        val queue = ArrayDeque(listOf(root))
         var folders = 0
         var rootError: Throwable? = null
         var lastShown = 0L
-        while (queue.isNotEmpty()) {
-            val dir = queue.removeFirst()
-            val entries = runCatching { list(dir) }
-                .onFailure { if (dir == root) rootError = it }
-                .getOrNull() ?: continue
-            folders++
-            for (e in entries) {
-                when {
-                    e.isDirectory -> queue.add(e.path)
-                    e.isSubtitle -> subs.add(e)
-                    e.kind == MediaKind.VIDEO -> videos.add(e)
+        val gate = Semaphore(PARALLEL)
+        coroutineScope {
+            fun visit(dir: String) {
+                launch {
+                    val entries = gate.withPermit {
+                        runCatching { list(dir) }.onFailure { if (dir == root) rootError = it }.getOrNull()
+                    } ?: return@launch
+                    folders++
+                    for (e in entries) {
+                        when {
+                            e.isDirectory -> visit(e.path)
+                            e.isSubtitle -> subs.add(e)
+                            e.kind == MediaKind.VIDEO -> videos.add(e)
+                        }
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now - lastShown > 700) {
+                        lastShown = now
+                        onUpdate(Result(videos.toList(), subs.toList(), folders, null), false)
+                    }
                 }
             }
-            val now = System.currentTimeMillis()
-            if (now - lastShown > 700) {
-                lastShown = now
-                onUpdate(Result(videos.toList(), subs.toList(), folders, null), false)
-            }
+            visit(root)
         }
         return Result(videos.toList(), subs.toList(), folders, rootError).also { onUpdate(it, true) }
+    }
+
+    // ---- 지난번 결과 저장: 다시 열면 바로 보여주고 뒤에서 새로 확인한다 ----
+
+    private var cacheDir: File? = null
+
+    fun init(context: Context) {
+        cacheDir = File(context.filesDir, "flat_cache").apply { mkdirs() }
+    }
+
+    private fun cacheFile(key: String): File? = cacheDir?.let { File(it, Integer.toHexString(key.lowercase().hashCode()) + ".json") }
+
+    suspend fun loadCache(key: String): Result? = withContext(Dispatchers.IO) {
+        runCatching {
+            val f = cacheFile(key)?.takeIf { it.exists() } ?: return@runCatching null
+            val o = JSONObject(f.readText())
+            if (o.optString("key") != key.lowercase()) return@runCatching null
+            Result(read(o.getJSONArray("v")), read(o.getJSONArray("s")), o.optInt("f"), null)
+        }.getOrNull()
+    }
+
+    suspend fun saveCache(key: String, r: Result) = withContext(Dispatchers.IO) {
+        runCatching {
+            val f = cacheFile(key) ?: return@runCatching
+            val o = JSONObject().put("key", key.lowercase()).put("v", write(r.videos)).put("s", write(r.subtitles)).put("f", r.folders)
+            val tmp = File(f.path + ".tmp")
+            tmp.writeText(o.toString())
+            tmp.renameTo(f)
+        }
+    }
+
+    fun clearCache(key: String) {
+        cacheFile(key)?.delete()
+    }
+
+    private fun write(list: List<SmbEntry>) = JSONArray().apply {
+        list.forEach { put(JSONObject().put("n", it.name).put("p", it.path).put("z", it.size).put("m", it.modified)) }
+    }
+
+    private fun read(a: JSONArray) = (0 until a.length()).map {
+        val o = a.getJSONObject(it)
+        SmbEntry(name = o.getString("n"), path = o.getString("p"), isDirectory = false, size = o.optLong("z"), modified = o.optLong("m"))
     }
 
     /** 펼친 목록에서 영상이 들어 있는 폴더를 root 기준으로 보여줄 때 쓴다. 바로 아래면 빈 문자열. */

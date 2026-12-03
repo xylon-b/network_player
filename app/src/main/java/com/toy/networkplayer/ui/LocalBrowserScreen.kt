@@ -186,6 +186,7 @@ fun LocalBrowserScreen(
         flat = on
         memory.flat = on
         FlatView.set(prefs, flatKey, on)
+        if (!on) FlatView.clearCache(flatKey)
         memory.entries = null
         memory.flatDone = false
         menuOpen = false
@@ -306,14 +307,24 @@ fun LocalBrowserScreen(
         if (memory.entries == null) state = LocalState.Loading
         if (flat) {
             memory.flatDone = false
+            // 지난번에 훑은 목록이 있으면 먼저 보여주고, 뒤에서 새로 훑어 바꿔 끼운다.
+            val cached = if (memory.entries == null) FlatView.loadCache(flatKey) else null
+            if (cached != null) {
+                memory.entries = cached.videos
+                memory.flatSubs = cached.subtitles
+                state = LocalState.Loaded(cached.videos)
+            }
             try {
                 val r = FlatView.scan(path, { LocalFiles.list(it, showHidden) }) { r, done ->
-                    if (!done) flatProgress = "하위 폴더 확인 중 · 폴더 ${r.folders}개 · 영상 ${r.videos.size}개"
+                    if (!done) flatProgress = "새로 확인 중 · 폴더 ${r.folders}개 · 영상 ${r.videos.size}개"
+                    // 지난번 목록을 보여주는 중이면 다 훑을 때까지 그대로 둔다(목록이 줄었다 늘었다 하지 않게).
+                    if (cached != null && !done) return@scan
                     memory.entries = r.videos
                     memory.flatSubs = r.subtitles
                     state = LocalState.Loaded(r.videos)
                 }
                 val err = r.rootError
+                if (err == null) FlatView.saveCache(flatKey, r)
                 if (err != null && r.videos.isEmpty()) state = LocalState.Failed(err.describe()) else memory.flatDone = true
             } finally {
                 flatProgress = null

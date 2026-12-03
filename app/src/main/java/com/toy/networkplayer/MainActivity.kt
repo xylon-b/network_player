@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
         Favorites.init(applicationContext)
         VideoSettings.init(applicationContext)
         LocalFiles.init(applicationContext)
+        com.toy.networkplayer.ui.FlatView.init(applicationContext)
 
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
