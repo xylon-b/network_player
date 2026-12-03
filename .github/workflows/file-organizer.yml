@@ -1,0 +1,30 @@
+name: Build file organizer (Windows)
+
+on:
+  push:
+    branches: [main]
+    paths: ["tools/file-organizer/**", ".github/workflows/file-organizer.yml"]
+  pull_request:
+    paths: ["tools/file-organizer/**", ".github/workflows/file-organizer.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: tools/file-organizer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Self test
+        run: python test_core.py
+      - name: Build exe
+        run: pyinstaller --noconfirm --onefile --windowed --name FileTidy gui.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FileTidy-windows
+          path: tools/file-organizer/dist/FileTidy.exe
