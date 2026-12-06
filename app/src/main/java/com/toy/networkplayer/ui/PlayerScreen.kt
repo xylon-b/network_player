@@ -407,7 +407,7 @@ fun PlayerScreen(
                 MediaPlayer.Event.LengthChanged -> {
                     if (!load.armed) return@setEventListener
                     length = e.lengthChanged
-                    WatchHistory.setDuration(server, videos[index].path, e.lengthChanged)
+                    WatchHistory.setDuration(videos[index], e.lengthChanged)
                 }
                 MediaPlayer.Event.Buffering -> { buffering = e.buffering < 100f }
                 MediaPlayer.Event.EndReached -> {

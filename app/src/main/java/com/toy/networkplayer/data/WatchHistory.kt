@@ -71,23 +71,42 @@ object WatchHistory {
 
     fun get(server: ServerConfig, entry: SmbEntry): WatchRecord {
         val r = records[key(server, entry.path)] ?: WatchRecord()
-        val d = durations[nameKey(entry.path)] ?: return r
+        val d = lookupDuration(entry) ?: return r
         return if (d > 0) r.copy(durationMs = d) else r
     }
 
-    /** 길이를 이미 확인했는지(읽기 실패도 확인한 것으로 친다). */
-    /** 알고 있는 영상 길이(ms). 모르면 0. */
-    fun duration(entry: SmbEntry): Long = durations[nameKey(entry.path)] ?: 0L
+    /**
+     * 영상 길이는 "이름|용량"으로 저장한다. 이름만 같은 다른 영상이 남의 길이를 가져가지 않게.
+     * 용량을 모르면(0) 예전처럼 이름만 쓴다.
+     */
+    private fun durationKey(name: String, size: Long) = if (size > 0) "${name.lowercase()}|$size" else name.lowercase()
 
-    fun hasDuration(entry: SmbEntry): Boolean = durations.containsKey(nameKey(entry.path))
+    private fun durationKey(entry: SmbEntry) = durationKey(entry.name, entry.size)
+
+    /** 저장된 길이. 예전 방식(이름만)으로 저장된 값이 있으면 처음 찾는 영상의 것으로 옮겨 준다. */
+    private fun lookupDuration(entry: SmbEntry): Long? {
+        val k = durationKey(entry)
+        durations[k]?.let { return it }
+        if (entry.size <= 0) return null
+        val legacy = durations.remove(entry.name.lowercase()) ?: return null
+        durations[k] = legacy
+        saveDurations()
+        return legacy
+    }
+
+    /** 알고 있는 영상 길이(ms). 모르면 0. */
+    fun duration(entry: SmbEntry): Long = lookupDuration(entry)?.coerceAtLeast(0L) ?: 0L
+
+    /** 길이를 이미 확인했는지(읽기 실패도 확인한 것으로 친다). */
+    fun hasDuration(entry: SmbEntry): Boolean = lookupDuration(entry) != null
 
     fun markPlayed(server: ServerConfig, path: String) = update(key(server, path)) {
         it.copy(playCount = it.playCount + 1, lastPlayed = System.currentTimeMillis())
     }
 
     /** ms가 0 이하면 "읽을 수 없는 영상"으로 기록해서 다음에 다시 시도하지 않는다. */
-    fun setDuration(server: ServerConfig, path: String, ms: Long) {
-        val k = nameKey(path)
+    fun setDuration(entry: SmbEntry, ms: Long) {
+        val k = durationKey(entry)
         val value = if (ms > 0) ms else -1L
         val old = durations[k]
         if (old == value || (value < 0 && old != null)) return
@@ -107,8 +126,9 @@ object WatchHistory {
             records[newKey] = records[newKey]?.let { merge(it, r) } ?: r
             save()
         }
-        durations.remove(oldKey)?.let {
-            durations[newKey] = it
+        val newName = newPath.substringAfterLast('\\').substringAfterLast('/')
+        durations.remove(durationKey(old))?.let {
+            durations[durationKey(newName, old.size)] = it
             saveDurations()
         }
     }
@@ -118,7 +138,7 @@ object WatchHistory {
         if (entry.isDirectory) return
         val k = key(server, entry.path)
         if (records.remove(k) != null) save()
-        if (durations.remove(k) != null) saveDurations()
+        if (durations.remove(durationKey(entry)) != null) saveDurations()
     }
 
     private fun update(k: String, change: (WatchRecord) -> WatchRecord) {

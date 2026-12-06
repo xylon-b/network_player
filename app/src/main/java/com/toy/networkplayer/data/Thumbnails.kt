@@ -17,7 +17,8 @@ import java.security.MessageDigest
 /**
  * 바둑판 보기용 썸네일.
  * 한 번 만든 썸네일은 앱 저장공간(files/thumbs)에 JPEG로 남겨서 앱을 다시 켜도 다시 만들지 않는다.
- * 파일 이름이 같으면 같은 영상/사진으로 보고 어느 폴더에 있든 같은 썸네일을 쓴다.
+ * "이름|용량"이 같으면 같은 영상/사진으로 보고 어느 폴더·하드에 있든 같은 썸네일을 쓴다.
+ * (이름만 같고 내용이 다른 파일이 남의 썸네일을 쓰지 않게 용량도 같이 본다.)
  */
 object Thumbnails {
     private const val SIZE = 384
@@ -33,7 +34,19 @@ object Thumbnails {
         dir = File(context.filesDir, "thumbs").apply { mkdirs() }
     }
 
-    private fun key(entry: SmbEntry) = entry.name.lowercase()
+    private fun key(name: String, size: Long) = if (size > 0) "${name.lowercase()}|$size" else name.lowercase()
+
+    private fun key(entry: SmbEntry) = key(entry.name, entry.size)
+
+    /**
+     * 예전 방식(이름만)으로 저장된 썸네일이 있으면, 처음 찾는 같은 이름의 파일 것으로 옮긴다(복사가 아니라 이동).
+     * 그래서 이미 만든 썸네일을 대부분 다시 받지 않고, 같은 이름의 두 번째 파일부터는 새로 만든다.
+     */
+    private fun adoptLegacy(entry: SmbEntry, target: File): Boolean {
+        if (entry.size <= 0 || target.exists()) return false
+        val legacy = diskFile(entry.name.lowercase()) ?: return false
+        return legacy.exists() && legacy.renameTo(target)
+    }
 
     private fun diskFile(k: String): File? {
         val d = dir ?: return null
@@ -50,6 +63,7 @@ object Thumbnails {
 
         // 저장해 둔 썸네일이 있으면 SMB를 건드리지 않고 바로 쓴다.
         val file = diskFile(k)
+        if (file != null) withContext(Dispatchers.IO) { synchronized(this@Thumbnails) { adoptLegacy(entry, file) } }
         if (file != null && file.exists()) {
             val saved = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(file.path) }
             if (saved != null) {
@@ -87,7 +101,7 @@ object Thumbnails {
     /** 이름이 바뀐 파일의 썸네일을 새 이름으로 옮긴다. */
     fun renamed(old: SmbEntry, newName: String) {
         val from = key(old)
-        val to = newName.lowercase()
+        val to = key(newName, old.size)
         cache.remove(from)?.let { cache.put(to, it) }
         val src = diskFile(from)
         val dst = diskFile(to)
@@ -131,7 +145,7 @@ object Thumbnails {
     private suspend fun videoFrame(server: ServerConfig, entry: SmbEntry): Bitmap? = withContext(Dispatchers.IO) {
         withRetriever(server, entry) { retriever ->
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            WatchHistory.setDuration(server, entry.path, durationMs)
+            WatchHistory.setDuration(entry, durationMs)
             // 첫 장면은 검은 화면인 경우가 많아서 조금 뒤 장면을 쓴다.
             val atUs = (durationMs * 100L).coerceAtMost(30_000_000L)
             // 가능하면 디코더가 처음부터 작은 크기로 뽑게 해서 큰 원본 프레임을 만들지 않는다.
@@ -151,7 +165,7 @@ object Thumbnails {
                 withRetriever(server, entry) { retriever ->
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 }
-            }.getOrDefault(0L).also { WatchHistory.setDuration(server, entry.path, it) }
+            }.getOrDefault(0L).also { WatchHistory.setDuration(entry, it) }
         }
     }
 
