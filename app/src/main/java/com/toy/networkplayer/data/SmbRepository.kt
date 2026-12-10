@@ -30,7 +30,9 @@ object SmbRepository {
         SmbConfig.builder()
             .withSecurityProvider(BCSecurityProvider())
             .withTimeout(15, TimeUnit.SECONDS)
-            .withSoTimeout(30, TimeUnit.SECONDS)
+            // soTimeout(소켓 읽기 시간 제한)는 쓰지 않는다. smbj는 응답을 기다리는 스레드가 소켓을 계속 읽고 있어서,
+            // 이 값을 주면 아무 요청도 없이 그만큼 조용하면(목록만 보고 있을 때 등) 시간 초과로 연결을 스스로 끊는다.
+            // 그래서 몇십 초마다 연결이 끊기고 다시 로그인하는 일이 반복됐다. 응답 대기는 위의 withTimeout이 맡는다.
             .build()
     )
 
@@ -56,7 +58,7 @@ object SmbRepository {
         live?.let {
             if (it.key == sessionKey(server) && it.connection.isConnected) return it.session
         }
-        disconnect()
+        disconnectLocked()
         authFailure?.let { (key, at, error) ->
             if (key == sessionKey(server) && System.currentTimeMillis() - at < AUTH_RETRY_MS) throw error
         }
@@ -80,7 +82,9 @@ object SmbRepository {
                 lastError = e
             }
         }
-        authFailure = Triple(sessionKey(server), System.currentTimeMillis(), lastError!!)
+        // 정말로 아이디/비밀번호가 틀린 경우만 잠시 재시도를 막는다(계정 잠김 방지).
+        // 와이파이가 잠깐 끊겨 실패한 것까지 막으면 30초 동안 모든 게 "연결 실패"가 된다.
+        if (lastError!!.isAuthRejected()) authFailure = Triple(sessionKey(server), System.currentTimeMillis(), lastError)
         throw lastError
     }
 
@@ -95,9 +99,17 @@ object SmbRepository {
     }
 
     @Synchronized
-    fun disconnect() {
+    fun disconnect() = disconnectLocked()
+
+    private fun disconnectLocked() {
         live?.let { runCatching { it.connection.close(true) } }
         live = null
+    }
+
+    /** 끊긴 연결이 아직 지금 쓰는 연결일 때만 버린다. 다른 작업이 이미 새로 붙인 연결을 또 끊지 않게. */
+    @Synchronized
+    private fun dropIfStill(stale: Live?) {
+        if (stale != null && live === stale) disconnectLocked()
     }
 
     /** 연결 확인용. 실패하면 예외를 던진다. */
@@ -116,19 +128,51 @@ object SmbRepository {
      * 테일스케일처럼 망이 바뀌거나 폰이 잠들었다 깨면, 죽은 연결을 계속 재사용해서
      * '다시 시도'를 눌러도 같은 오류만 나던 문제를 막는다.
      */
-    private fun <T> retryOnDrop(block: () -> T): T = try {
-        block()
-    } catch (e: Exception) {
-        if (!e.isConnectionDrop()) throw e
-        disconnect()
-        block()
+    private fun <T> retryOnDrop(block: () -> T): T {
+        val before = synchronized(this) { live }
+        return try {
+            block()
+        } catch (e: Exception) {
+            if (!e.isConnectionDrop()) throw e
+            // 썸네일·목록·재생이 동시에 같은 연결을 쓰므로, 여럿이 한꺼번에 끊김을 겪어도
+            // 연결을 한 번만 새로 만들고 나머지는 그 새 연결을 같이 쓴다(서로의 새 연결을 끊으며 로그인을 반복하지 않게).
+            dropIfStill(before)
+            block()
+        }
     }
 
     private fun Throwable.isConnectionDrop(): Boolean {
         var t: Throwable? = this
         while (t != null) {
             if (t is java.net.SocketException || t is java.io.EOFException ||
+                t is java.net.SocketTimeoutException || t is java.util.concurrent.TimeoutException ||
                 t is com.hierynomus.protocol.transport.TransportException
+            ) return true
+            // 서버가 오래 쉰 세션을 정리했거나(윈도우는 기본 15분) 연결이 닫힌 뒤 보낸 요청.
+            if (t is com.hierynomus.mssmb2.SMBApiException &&
+                t.status in setOf(
+                    com.hierynomus.mserref.NtStatus.STATUS_NETWORK_SESSION_EXPIRED,
+                    com.hierynomus.mserref.NtStatus.STATUS_USER_SESSION_DELETED,
+                    com.hierynomus.mserref.NtStatus.STATUS_NETWORK_NAME_DELETED,
+                )
+            ) return true
+            if (t is com.hierynomus.smbj.common.SMBRuntimeException && t.message?.contains("closed", ignoreCase = true) == true) return true
+            t = t.cause
+        }
+        return false
+    }
+
+    /** 아이디/비밀번호가 틀렸거나 계정이 잠긴 경우. */
+    private fun Throwable.isAuthRejected(): Boolean {
+        var t: Throwable? = this
+        while (t != null) {
+            if (t is com.hierynomus.mssmb2.SMBApiException && t.status in setOf(
+                    com.hierynomus.mserref.NtStatus.STATUS_LOGON_FAILURE,
+                    com.hierynomus.mserref.NtStatus.STATUS_ACCOUNT_LOCKED_OUT,
+                    com.hierynomus.mserref.NtStatus.STATUS_ACCOUNT_DISABLED,
+                    com.hierynomus.mserref.NtStatus.STATUS_PASSWORD_EXPIRED,
+                    com.hierynomus.mserref.NtStatus.STATUS_ACCESS_DENIED,
+                )
             ) return true
             t = t.cause
         }
@@ -165,7 +209,7 @@ object SmbRepository {
     }
 
     /** 읽기 전용으로 파일을 연다. 호출한 쪽에서 close 해야 한다. 블로킹 함수. */
-    fun openRead(server: ServerConfig, path: String): com.hierynomus.smbj.share.File =
+    fun openRead(server: ServerConfig, path: String): com.hierynomus.smbj.share.File = retryOnDrop {
         share(server).openFile(
             path,
             EnumSet.of(AccessMask.GENERIC_READ),
@@ -174,9 +218,11 @@ object SmbRepository {
             SMB2CreateDisposition.FILE_OPEN,
             null,
         )
+    }
 
     suspend fun readBytes(server: ServerConfig, path: String): ByteArray = withContext(Dispatchers.IO) {
         if (server.isLocal) return@withContext java.io.File(path).readBytes()
+        retryOnDrop {
         share(server).openFile(
             path,
             EnumSet.of(AccessMask.GENERIC_READ),
@@ -185,6 +231,7 @@ object SmbRepository {
             SMB2CreateDisposition.FILE_OPEN,
             null,
         ).use { file -> file.inputStream.use { it.readBytes() } }
+        }
     }
 
     /** 사진을 화면 크기에 맞게 줄여서 읽는다. */
