@@ -168,7 +168,6 @@ object SmbRepository {
         while (t != null) {
             if (t is com.hierynomus.mssmb2.SMBApiException && t.status in setOf(
                     com.hierynomus.mserref.NtStatus.STATUS_LOGON_FAILURE,
-                    com.hierynomus.mserref.NtStatus.STATUS_ACCOUNT_LOCKED_OUT,
                     com.hierynomus.mserref.NtStatus.STATUS_ACCOUNT_DISABLED,
                     com.hierynomus.mserref.NtStatus.STATUS_PASSWORD_EXPIRED,
                     com.hierynomus.mserref.NtStatus.STATUS_ACCESS_DENIED,
