@@ -173,6 +173,8 @@ object SmbRepository {
                     com.hierynomus.mserref.NtStatus.STATUS_ACCESS_DENIED,
                 )
             ) return true
+            // STATUS_ACCOUNT_LOCKED_OUT(0xC0000234)은 smbj 목록에 없어서 숫자로 본다.
+            if (t is com.hierynomus.mssmb2.SMBApiException && t.statusCode == 0xC0000234L) return true
             t = t.cause
         }
         return false
