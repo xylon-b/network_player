@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -224,6 +225,7 @@ fun SettingsScreen(
     var dir by remember { mutableStateOf(AppSettings.downloadDir(context)) }
     var isDefault by remember { mutableStateOf(AppSettings.isDefaultDownloadDir(context)) }
     var access by remember { mutableStateOf(LocalFiles.hasAccess(context)) }
+    var reencodeOpen by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -288,6 +290,16 @@ fun SettingsScreen(
                 headlineContent = { Text("휴대폰 파일 접근") },
                 supportingContent = { Text(if (access) "허용됨 · 내 폰 탐색기와 다운로드를 쓸 수 있어요" else "허용 안 됨 · 눌러서 허용하기") },
             )
+            HorizontalDivider()
+            SectionTitle("재생 문제")
+            val flaggedCount = com.toy.networkplayer.data.PlaybackIssues.flagged().size
+            ListItem(
+                modifier = Modifier.clickable { reencodeOpen = true },
+                leadingContent = { Icon(Icons.Default.Movie, null) },
+                headlineContent = { Text("다시 인코딩할 영상") },
+                supportingContent = { Text(if (flaggedCount > 0) "${flaggedCount}개 · 눌러서 목록 보기, PC용 파일 저장" else "화면 문제가 2번 이상 생긴 영상이 여기에 모여요") },
+            )
+            if (reencodeOpen) ReencodeDialog(onDismiss = { reencodeOpen = false })
             HorizontalDivider()
             ListItem(
                 modifier = Modifier.clickable(onClick = onOpenAbout),

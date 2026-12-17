@@ -70,6 +70,8 @@ class MainActivity : ComponentActivity() {
         Favorites.init(applicationContext)
         VideoSettings.init(applicationContext)
         LocalFiles.init(applicationContext)
+        com.toy.networkplayer.data.PlaybackIssues.init(applicationContext)
+        com.toy.networkplayer.ui.FlatView.init(applicationContext)
 
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
@@ -143,6 +145,7 @@ class MainActivity : ComponentActivity() {
                             onBack = { pop() },
                             onOpenImage = { server, images, index -> push(Screen.Photos(server, images, index)) },
                             onOpenVideo = { server, videos, index -> push(Screen.Player(server, videos, index, emptyList())) },
+                            onOpenFolder = { server, folder -> push(if (server.isLocal) Screen.Local(folder.path) else Screen.Browse(server, folder.path)) },
                             memory = top.memory,
                         )
                         is Screen.Browse -> BrowserScreen(
