@@ -26,6 +26,9 @@ class DownloadService : Service() {
     private var started = false
     private var lastNotify = 0L
     private var lastRunningId: Long? = null
+    /** 끝 알림을 이미 띄웠는지. 목록을 비우는 등 끝난 뒤의 변화마다 '완료' 알림이 다시 뜨지 않게. */
+    private var finished = false
+    private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -33,15 +36,23 @@ class DownloadService : Service() {
         if (intent?.action == ACTION_CANCEL_ALL) {
             Downloads.cancelAll()
         }
+        // startForegroundService()로 불릴 때마다 startForeground를 불러야 한다. 한 번만 부르면,
+        // 다운로드가 끝나 서비스가 닫히는 순간에 새 다운로드를 넣었을 때 안드로이드가 앱을 강제 종료한다
+        // ("startForeground를 부르지 않았다" 오류).
+        lastStartId = startId
+        ensureChannel()
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, build(Downloads.tasks.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         if (!started) {
             started = true
-            ensureChannel()
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, build(Downloads.tasks.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             scope.launch {
                 Downloads.tasks.collect { tasks ->
                     if (tasks.none { it.active }) {
-                        finish(tasks)
+                        if (!finished) {
+                            finished = true
+                            finish(tasks)
+                        }
                     } else {
+                        finished = false
                         // 알림은 너무 자주 고치면 시스템이 막아서 1초에 한 번쯤만, 받는 파일이 바뀔 땐 바로.
                         val now = System.currentTimeMillis()
                         val runningId = tasks.firstOrNull { it.status == DownloadStatus.RUNNING }?.id
@@ -87,7 +98,8 @@ class DownloadService : Service() {
                 .build()
             getSystemService(NotificationManager::class.java).notify(DONE_NOTIFICATION_ID, n)
         }
-        stopSelf()
+        // 마지막으로 받은 시작 요청 기준으로 닫는다. 그 사이 새 다운로드가 들어왔으면 닫히지 않는다.
+        stopSelf(lastStartId)
     }
 
     private fun build(tasks: List<DownloadTask>): Notification {

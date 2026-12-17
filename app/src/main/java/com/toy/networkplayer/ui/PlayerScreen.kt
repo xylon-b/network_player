@@ -182,6 +182,7 @@ fun PlayerScreen(
     // 새 영상이 실제로 그려지기 전까지 화면을 검게 덮어 이전 영상 잔상/깨진 첫 화면을 숨긴다.
     var switching by remember { mutableStateOf(true) }
     val load = remember { PlayerLoad() }
+    val focus = remember { FocusHolder() }
 
     // 화면 꾸미기 설정
     var hiddenItems by remember { mutableStateOf(PlayerPrefs.hiddenItems(prefs)) }
@@ -600,6 +601,50 @@ fun PlayerScreen(
         }
     }
 
+    // 소리 차례(오디오 포커스). 음악 앱과 소리가 겹치지 않게 재생할 때 차례를 받고,
+    // 전화가 오거나 다른 앱이 소리를 내면 일시정지한다. 이어폰/블루투스가 빠지면 스피커로 새지 않게 멈춘다.
+    DisposableEffect(Unit) {
+        val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    if (player.isPlaying) player.pause()
+                }
+                else -> Unit
+            }
+        }
+        val focusRequest = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+            )
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+        focus.request = { audio.requestAudioFocus(focusRequest) }
+        val noisy = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: android.content.Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && player.isPlaying) player.pause()
+            }
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            context, noisy,
+            android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose {
+            focus.request = null
+            runCatching { context.unregisterReceiver(noisy) }
+            audio.abandonAudioFocusRequest(focusRequest)
+        }
+    }
+
+    // 재생이 시작될 때마다 소리 차례를 다시 받는다(일시정지 후 다시 재생 포함).
+    LaunchedEffect(playing) {
+        // 통화 중처럼 차례를 못 받으면 소리가 겹치지 않게 멈춰 둔다.
+        if (playing && focus.request?.invoke() == AudioManager.AUDIOFOCUS_REQUEST_FAILED) player.pause()
+    }
+
     // 백그라운드로 가면 일시정지
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -717,6 +762,9 @@ fun PlayerScreen(
                 setWindowBrightness((brightness + delta * 1.3f).coerceIn(0.01f, 1f))
                 showHud("밝기 ${(brightness * 100).roundToInt()}%")
             } else {
+                // 볼륨 버튼으로 바꾼 뒤 밀면 예전 값에서 시작해 소리가 확 튀었다. 실제 볼륨과 다르면 맞춰 놓고 시작한다.
+                val actual = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                if (actual != volume.roundToInt()) volume = actual.toFloat()
                 volume = (volume + delta * maxVolume * 1.3f).coerceIn(0f, maxVolume.toFloat())
                 audio.setStreamVolume(AudioManager.STREAM_MUSIC, volume.roundToInt(), 0)
                 showHud("볼륨 ${(volume / maxVolume * 100).roundToInt()}%")
@@ -1007,6 +1055,10 @@ private class PlayerLoad {
     @Volatile var rawVout = 0
     @Volatile var released = false
     var layout: VLCVideoLayout? = null
+}
+
+private class FocusHolder {
+    var request: (() -> Int)? = null
 }
 
 private class SavedPosition {

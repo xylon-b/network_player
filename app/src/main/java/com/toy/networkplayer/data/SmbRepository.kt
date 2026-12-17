@@ -244,15 +244,43 @@ object SmbRepository {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             var sample = 1
             while (bounds.outWidth / (sample * 2) >= maxSide || bounds.outHeight / (sample * 2) >= maxSide) sample *= 2
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: return@withContext null
+            applyExifOrientation(bmp, bytes)
         }
+    }
+
+    /**
+     * 폰으로 세로로 찍은 사진은 픽셀은 가로로 저장하고 "돌려서 보라"는 표시(EXIF)만 붙여 둔다.
+     * BitmapFactory는 이 표시를 무시해서 사진이 옆으로 누워 보였다. 표시대로 돌려 준다.
+     */
+    private fun applyExifOrientation(bmp: Bitmap, bytes: ByteArray): Bitmap {
+        val orientation = runCatching {
+            android.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+                .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+        val m = android.graphics.Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+            android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { m.postRotate(90f); m.postScale(-1f, 1f) }
+            android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f) }
+            else -> return bmp
+        }
+        val out = runCatching { Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true) }.getOrNull() ?: return bmp
+        if (out !== bmp) bmp.recycle()
+        return out
     }
 
     /** 파일이나 폴더 이름을 바꾼다. 같은 이름이 이미 있으면 실패한다. 새 경로를 돌려준다. */
     suspend fun rename(server: ServerConfig, entry: SmbEntry, newName: String): String = withContext(Dispatchers.IO) {
         val newPath = join(parent(entry.path), newName)
-        val share = share(server)
-        share.open(
+        // 목록을 띄워 두고 한참 있다가 바꾸면 그 사이 연결이 끊겨 있을 수 있어서, 끊김이면 새 연결로 한 번 더 한다.
+        retryOnDrop {
+        share(server).open(
             entry.path,
             EnumSet.of(AccessMask.DELETE, AccessMask.GENERIC_READ),
             null,
@@ -260,13 +288,16 @@ object SmbRepository {
             SMB2CreateDisposition.FILE_OPEN,
             null,
         ).use { it.rename(newPath, false) }
+        }
         newPath
     }
 
     /** 파일을 지운다. 폴더면 안에 든 것까지 전부 지운다. */
     suspend fun delete(server: ServerConfig, entry: SmbEntry) = withContext(Dispatchers.IO) {
-        val share = share(server)
-        if (entry.isDirectory) share.rmdir(entry.path, true) else share.rm(entry.path)
+        retryOnDrop {
+            val share = share(server)
+            if (entry.isDirectory) share.rmdir(entry.path, true) else share.rm(entry.path)
+        }
     }
 
     fun join(parent: String, name: String) = if (parent.isEmpty()) name else "$parent\\$name"

@@ -1,6 +1,7 @@
 package com.toy.networkplayer.ui
 
 import android.graphics.Bitmap
+import com.toy.networkplayer.data.describe
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -99,7 +100,13 @@ private fun ZoomablePhoto(server: ServerConfig, entry: SmbEntry, onTap: () -> Un
                 if (scale > 1f) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         scale = (scale * zoom).coerceIn(1f, 6f)
-                        offset = if (scale == 1f) Offset.Zero else offset + pan
+                        // 확대한 만큼만 움직이게 해서 사진이 화면 밖으로 사라지지 않게 한다.
+                        val maxX = size.width * (scale - 1f) / 2f
+                        val maxY = size.height * (scale - 1f) / 2f
+                        offset = if (scale == 1f) Offset.Zero else Offset(
+                            (offset.x + pan.x).coerceIn(-maxX, maxX),
+                            (offset.y + pan.y).coerceIn(-maxY, maxY),
+                        )
                     }
                 } else {
                     // 손가락 두 개일 때만 확대를 잡는다. 한 손가락 스와이프는 그대로 페이저로 간다.
@@ -135,7 +142,7 @@ private fun ZoomablePhoto(server: ServerConfig, entry: SmbEntry, onTap: () -> Un
                 },
             )
             else -> Text(
-                "사진을 불러오지 못했어요\n${result.exceptionOrNull()?.message ?: "지원하지 않는 형식"}",
+                "사진을 불러오지 못했어요\n${result.exceptionOrNull()?.describe() ?: "지원하지 않는 형식"}",
                 color = Color.White,
             )
         }

@@ -79,7 +79,15 @@ object LocalStreamServer {
                 var file = SmbRepository.openRead(server, path)
                 try {
                     val size = file.fileInformation.standardInformation.endOfFile
-                    val range = parseRange(headers["range"], size)
+                    // 파일 끝을 넘는 위치를 달라고 하면 "범위 밖"(416)으로 답한다.
+                    // 전체 파일(200)로 답하면 재생 엔진이 처음부터 다시 받아 끝부분 탐색이 엉뚱하게 튄다.
+                    val rangeHeader = headers["range"]
+                    if (rangeHeader != null && size > 0 && rangeStart(rangeHeader)?.let { it >= size } == true) {
+                        out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        out.flush()
+                        return
+                    }
+                    val range = parseRange(rangeHeader, size)
                     val start = range?.first ?: 0L
                     val end = range?.second ?: (size - 1)
                     val length = (end - start + 1).coerceAtLeast(0)
@@ -131,6 +139,12 @@ object LocalStreamServer {
                 Log.w(TAG, "stream failed", e)
             }
         }
+    }
+
+    /** "bytes=시작-" 의 시작 위치. 끝에서부터 세는 형식이거나 읽을 수 없으면 null. */
+    private fun rangeStart(header: String): Long? {
+        if (!header.startsWith("bytes=")) return null
+        return header.removePrefix("bytes=").substringBefore(',').substringBefore('-').trim().toLongOrNull()
     }
 
     private fun parseRange(header: String?, size: Long): Pair<Long, Long>? {
