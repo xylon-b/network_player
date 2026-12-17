@@ -380,6 +380,8 @@ fun PlayerScreen(
                     error = null
                 }
                 MediaPlayer.Event.Vout -> {
+                    // 준비 전에 온 알림도 숫자는 남겨 둔다(감시 루프가 놓친 화면 붙음을 알아채도록).
+                    load.rawVout = e.voutCount
                     if (!load.armed) return@setEventListener
                     load.voutCount = e.voutCount
                     if (e.voutCount > 0) {
@@ -463,6 +465,7 @@ fun PlayerScreen(
         load.armed = false
         load.timeSeen = false
         load.voutCount = 0
+        load.rawVout = 0
         buffering = true
         error = null
         if (newVideo && load.started) {
@@ -522,10 +525,10 @@ fun PlayerScreen(
                 if (player.videoTracksCount == 0) {
                     // 소리만 있는 파일
                     if (switching) switching = false
-                } else if (load.voutCount == 0 && player.voutCount > 0) {
+                } else if (load.voutCount == 0 && load.rawVout > 0) {
                     // 화면 붙음 알림이 이 영상을 받을 준비가 되기 전에 와서 놓친 경우(빨리 열리는 영상).
                     // 실제로는 화면이 나오고 있으니 다시 불러오지 않고 상태만 맞춘다.
-                    load.voutCount = player.voutCount
+                    load.voutCount = load.rawVout
                     readVideoAspect(player)?.let { videoAspect = it }
                     switching = false
                     noVoutSince = 0L
@@ -1000,6 +1003,8 @@ private class PlayerLoad {
     var armed = false
     var timeSeen = false
     var voutCount = 0
+    /** 준비 여부와 상관없이 마지막으로 받은 화면 수. */
+    @Volatile var rawVout = 0
     @Volatile var released = false
     var layout: VLCVideoLayout? = null
 }
