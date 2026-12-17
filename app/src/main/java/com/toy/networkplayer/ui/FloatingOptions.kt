@@ -111,8 +111,9 @@ fun FloatingOptions(
         val fabW = with(density) { (FAB_W * scale).toPx() }
         val fabH = with(density) { (FAB_H * scale).toPx() }
         val gap = with(density) { 10.dp.toPx() }
-        val fabX = (fx * w - fabW / 2).coerceIn(0f, w - fabW)
-        val fabY = (fy * h - fabH / 2).coerceIn(0f, h - fabH)
+        // 분할 화면처럼 창이 버튼보다 작아도 범위가 뒤집혀 앱이 꺼지지 않게 한다.
+        val fabX = (fx * w - fabW / 2).coerceIn(0f, (w - fabW).coerceAtLeast(0f))
+        val fabY = (fy * h - fabH / 2).coerceIn(0f, (h - fabH).coerceAtLeast(0f))
 
         if (open) {
             // 버튼이 오른쪽에 있으면 패널을 왼쪽에, 왼쪽에 있으면 오른쪽에 연다.
@@ -137,6 +138,7 @@ fun FloatingOptions(
                         onDragEnd = { prefs.edit().putFloat("fab_x", fx).putFloat("fab_y", fy).apply() },
                     ) { change, amount ->
                         change.consume()
+                        if (w <= 0f || h <= 0f) return@detectDragGestures
                         fx = (fx + amount.x / w).coerceIn(0.05f, 0.95f)
                         fy = (fy + amount.y / h).coerceIn(0.08f, 0.92f)
                     }

@@ -93,7 +93,8 @@ object SmbRepository {
         val session = session(server)
         val shares = live!!.shares
         shares[server.share]?.let { if (it.isConnected) return it }
-        val share = session.connectShare(server.share) as DiskShare
+        val share = session.connectShare(server.share) as? DiskShare
+            ?: throw java.io.IOException("'${server.share}'는 파일 공유 폴더가 아니에요")
         shares[server.share] = share
         return share
     }
@@ -244,15 +245,43 @@ object SmbRepository {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             var sample = 1
             while (bounds.outWidth / (sample * 2) >= maxSide || bounds.outHeight / (sample * 2) >= maxSide) sample *= 2
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: return@withContext null
+            applyExifOrientation(bmp, bytes)
         }
+    }
+
+    /**
+     * 폰으로 세로로 찍은 사진은 픽셀은 가로로 저장하고 "돌려서 보라"는 표시(EXIF)만 붙여 둔다.
+     * BitmapFactory는 이 표시를 무시해서 사진이 옆으로 누워 보였다. 표시대로 돌려 준다.
+     */
+    private fun applyExifOrientation(bmp: Bitmap, bytes: ByteArray): Bitmap {
+        val orientation = runCatching {
+            android.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+                .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+        val m = android.graphics.Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+            android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { m.postRotate(90f); m.postScale(-1f, 1f) }
+            android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f) }
+            else -> return bmp
+        }
+        val out = runCatching { Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true) }.getOrNull() ?: return bmp
+        if (out !== bmp) bmp.recycle()
+        return out
     }
 
     /** 파일이나 폴더 이름을 바꾼다. 같은 이름이 이미 있으면 실패한다. 새 경로를 돌려준다. */
     suspend fun rename(server: ServerConfig, entry: SmbEntry, newName: String): String = withContext(Dispatchers.IO) {
         val newPath = join(parent(entry.path), newName)
-        val share = share(server)
-        share.open(
+        // 목록을 띄워 두고 한참 있다가 바꾸면 그 사이 연결이 끊겨 있을 수 있어서, 끊김이면 새 연결로 한 번 더 한다.
+        retryOnDrop {
+        share(server).open(
             entry.path,
             EnumSet.of(AccessMask.DELETE, AccessMask.GENERIC_READ),
             null,
@@ -260,13 +289,16 @@ object SmbRepository {
             SMB2CreateDisposition.FILE_OPEN,
             null,
         ).use { it.rename(newPath, false) }
+        }
         newPath
     }
 
     /** 파일을 지운다. 폴더면 안에 든 것까지 전부 지운다. */
     suspend fun delete(server: ServerConfig, entry: SmbEntry) = withContext(Dispatchers.IO) {
-        val share = share(server)
-        if (entry.isDirectory) share.rmdir(entry.path, true) else share.rm(entry.path)
+        retryOnDrop {
+            val share = share(server)
+            if (entry.isDirectory) share.rmdir(entry.path, true) else share.rm(entry.path)
+        }
     }
 
     fun join(parent: String, name: String) = if (parent.isEmpty()) name else "$parent\\$name"
@@ -276,7 +308,9 @@ object SmbRepository {
 
 /** "2.mp4"가 "10.mp4"보다 앞에 오도록 숫자를 숫자로 비교한다. */
 object NaturalOrder : Comparator<String> {
-    private val chunk = Regex("\\d+|\\D+")
+    // 숫자는 0~9만 숫자로 본다. 전각 숫자(１２) 등을 정규식과 다르게 판단하면 비교 규칙이 어긋나
+    // "Comparison method violates its general contract" 오류로 앱이 꺼질 수 있었다.
+    private val chunk = Regex("[0-9]+|[^0-9]+")
 
     override fun compare(a: String, b: String): Int {
         val ca = chunk.findAll(a.lowercase()).map { it.value }.toList()
@@ -284,7 +318,7 @@ object NaturalOrder : Comparator<String> {
         for (i in 0 until minOf(ca.size, cb.size)) {
             val x = ca[i]
             val y = cb[i]
-            val r = if (x[0].isDigit() && y[0].isDigit()) {
+            val r = if (x[0] in '0'..'9' && y[0] in '0'..'9') {
                 val nx = x.trimStart('0')
                 val ny = y.trimStart('0')
                 if (nx.length != ny.length) nx.length - ny.length else nx.compareTo(ny)

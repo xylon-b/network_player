@@ -83,7 +83,8 @@ object LocalFiles {
         // 대소문자만 바꾸는 경우(a.mp4 → A.mp4)는 같은 파일로 잡히니 그대로 진행한다.
         if (dst.exists() && !dst.name.equals(src.name, ignoreCase = true)) throw IOException("같은 이름이 이미 있어요")
         if (!src.renameTo(dst)) throw IOException("이름을 바꿀 수 없어요")
-        Favorites.renamed(server, entry, dst.absolutePath)
+        // 좋아요 목록은 화면 상태라 화면 스레드에서 고친다.
+        withContext(Dispatchers.Main) { Favorites.renamed(server, entry, dst.absolutePath) }
         WatchHistory.renamed(server, entry, dst.absolutePath)
         if (!entry.isDirectory) {
             VideoSettings.renamed(entry, newName)
@@ -96,7 +97,7 @@ object LocalFiles {
     suspend fun delete(entry: SmbEntry) = withContext(Dispatchers.IO) {
         val f = File(entry.path)
         if (!f.deleteRecursively()) throw IOException("일부 파일을 지우지 못했어요")
-        Favorites.deleted(server, entry)
+        withContext(Dispatchers.Main) { Favorites.deleted(server, entry) }
         WatchHistory.deleted(server, entry)
         if (!entry.isDirectory) {
             VideoSettings.deleted(entry)
@@ -115,10 +116,16 @@ object LocalFiles {
         }
         if (dst.exists()) throw IOException("옮길 폴더에 같은 이름이 이미 있어요")
         if (!src.renameTo(dst)) {
-            if (!src.copyRecursively(dst, overwrite = false)) throw IOException("옮기지 못했어요")
-            src.deleteRecursively()
+            // 다른 저장공간이면 복사 후 원본을 지운다. 복사가 중간에 실패하면 반쯤 복사된 것을 치운다.
+            val copied = runCatching { src.copyRecursively(dst, overwrite = false) }.getOrDefault(false)
+            if (!copied) {
+                dst.deleteRecursively()
+                throw IOException("옮기지 못했어요")
+            }
+            if (!src.deleteRecursively()) throw IOException("복사는 됐지만 원래 자리의 파일을 다 지우지 못했어요")
         }
-        Favorites.renamed(server, entry, dst.absolutePath)
+        // 좋아요 목록은 화면 상태라 화면 스레드에서 고친다.
+        withContext(Dispatchers.Main) { Favorites.renamed(server, entry, dst.absolutePath) }
         WatchHistory.renamed(server, entry, dst.absolutePath)
         scan(src, dst)
         entryOf(dst)

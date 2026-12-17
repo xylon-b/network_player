@@ -63,6 +63,7 @@ object Downloads {
     /** 한꺼번에 미리 요청해 둘 데이터 양. */
     private const val PIPELINE_BYTES = 8 * 1024 * 1024
     private const val READ_TIMEOUT_MS = 60_000L
+    private const val MAX_DEPTH = 32
 
     /**
      * 파일이나 폴더를 대기열에 넣는다. 폴더면 안에 든 파일을 폴더 구조 그대로 받는다.
@@ -77,9 +78,11 @@ object Downloads {
                 jobs += Request(id, server, e.path, dir) to DownloadTask(id, e.name, server.displayName, e.size, dest = File(dir, e.name).absolutePath)
             }
             if (entry.isDirectory) {
-                suspend fun walk(folder: SmbEntry, dir: File) {
+                // 공유폴더 안의 바로가기(정션)가 자기 위 폴더를 가리키면 끝없이 들어가므로 깊이를 제한한다.
+                suspend fun walk(folder: SmbEntry, dir: File, depth: Int = 0) {
+                    if (depth > MAX_DEPTH) return
                     SmbRepository.list(server, folder.path).forEach { child ->
-                        if (child.isDirectory) walk(child, File(dir, child.name)) else add(child, dir)
+                        if (child.isDirectory) walk(child, File(dir, child.name), depth + 1) else add(child, dir)
                     }
                 }
                 walk(entry, File(base, entry.name))
@@ -91,7 +94,7 @@ object Downloads {
         _tasks.update { it + jobs.map { j -> j.second } }
         ensureWorker()
         jobs.forEach { retryInfo[it.first.id] = it.first; queue.trySend(it.first) }
-        ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java))
+        startService(context)
         return jobs.size
     }
 
@@ -118,6 +121,15 @@ object Downloads {
         }
     }
 
+    /**
+     * 알림 서비스를 띄운다. 폴더를 훑는 사이에 홈으로 나가 있으면 안드로이드 12부터는 띄울 수 없어 예외가 난다.
+     * 그래도 다운로드는 이미 대기열에 들어가 있으니 "시작 못 함"으로 안내하지 않고 그대로 받는다.
+     */
+    private fun startService(context: Context) {
+        runCatching { ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java)) }
+            .onFailure { android.util.Log.w("Downloads", "could not start download service", it) }
+    }
+
     fun cancel(id: Long) {
         if (currentId == id) current?.cancel()
         set(id) { if (it.active) it.copy(status = DownloadStatus.CANCELED, speed = 0) else it }
@@ -130,6 +142,9 @@ object Downloads {
     /** 끝난 것(완료/실패/취소)을 목록에서 치운다. */
     fun clearFinished() {
         _tasks.update { list -> list.filter { it.active } }
+        // 다시 받기용으로 들고 있던 요청(PC 로그인 정보 포함)도 같이 버린다.
+        val keep = _tasks.value.map { it.id }.toSet()
+        retryInfo.keys.retainAll(keep)
     }
 
     /** 실패하거나 취소한 것을 다시 받는다. */
@@ -139,7 +154,7 @@ object Downloads {
         set(id) { it.copy(status = DownloadStatus.QUEUED, done = 0, error = null, dest = File(job.dir, t.name).absolutePath) }
         ensureWorker()
         queue.trySend(job)
-        ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java))
+        startService(context)
     }
 
     private val retryInfo = java.util.concurrent.ConcurrentHashMap<Long, Request>()
@@ -151,9 +166,16 @@ object Downloads {
             for (job in queue) {
                 val task = _tasks.value.firstOrNull { it.id == job.id } ?: continue
                 if (task.status != DownloadStatus.QUEUED) continue
-                currentId = job.id
-                val j = launch { run(job, task) }
+                // 시작 전에 current를 먼저 걸어 둬야, 그 사이에 누른 취소가 빠지지 않는다.
+                val j = launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { run(job, task) }
                 current = j
+                currentId = job.id
+                // 막 꺼내는 사이 취소됐으면 시작하지 않는다.
+                if (_tasks.value.firstOrNull { it.id == job.id }?.status != DownloadStatus.QUEUED) {
+                    j.cancel()
+                } else {
+                    j.start()
+                }
                 j.join()
                 current = null
                 currentId = 0
@@ -161,12 +183,44 @@ object Downloads {
         }
     }
 
+    /** 아직 이 실행이 맡고 있는(받는 중) 항목일 때만 바꾼다. 취소 후 곧바로 '다시 받기'를 누른 경우를 덮어쓰지 않게. */
+    private fun setIfRunning(id: Long, change: (DownloadTask) -> DownloadTask) {
+        set(id) { if (it.status == DownloadStatus.RUNNING) change(it) else it }
+    }
+
     private fun set(id: Long, change: (DownloadTask) -> DownloadTask) {
         _tasks.update { list -> list.map { if (it.id == id) change(it) else it } }
     }
 
+    /**
+     * 읽기 응답을 기다리되 1초마다 취소를 확인한다. 한 번에 60초를 붙잡고 있으면 연결이 멈췄을 때 취소가 한참 안 먹었다.
+     * 취소되면 미리 보내 둔 나머지 읽기 요청도 거둔다.
+     */
+    private suspend fun awaitCancellable(
+        future: Future<SMB2ReadResponse>,
+        pending: ArrayDeque<Triple<Long, Int, Future<SMB2ReadResponse>>>,
+    ): ByteArray {
+        var waited = 0L
+        while (true) {
+            try {
+                kotlin.coroutines.coroutineContext.ensureActive()
+            } catch (e: CancellationException) {
+                future.cancel(true)
+                pending.forEach { it.third.cancel(true) }
+                throw e
+            }
+            try {
+                return SmbPipelinedRead.await(future, 1000L)
+            } catch (e: java.util.concurrent.TimeoutException) {
+                waited += 1000L
+                if (waited >= READ_TIMEOUT_MS) throw IOException("PC가 응답하지 않아요")
+            }
+        }
+    }
+
     private suspend fun run(job: Request, task: DownloadTask) {
-        set(job.id) { it.copy(status = DownloadStatus.RUNNING) }
+        set(job.id) { if (it.status == DownloadStatus.QUEUED) it.copy(status = DownloadStatus.RUNNING) else it }
+        if (_tasks.value.firstOrNull { it.id == job.id }?.status != DownloadStatus.RUNNING) return
         var part: File? = null
         try {
             if (!job.dir.exists() && !job.dir.mkdirs()) throw IOException("저장 폴더를 만들 수 없어요 (${job.dir.absolutePath})")
@@ -199,7 +253,7 @@ object Downloads {
                     while (pending.isNotEmpty()) {
                         kotlin.coroutines.coroutineContext.ensureActive()
                         val (offset, len, future) = pending.removeFirst()
-                        val data = SmbPipelinedRead.await(future, READ_TIMEOUT_MS)
+                        val data = awaitCancellable(future, pending)
                         if (data.isEmpty()) break
                         out.write(data)
                         var got = data.size
@@ -226,7 +280,7 @@ object Downloads {
                             lastUi = now
                             val p = pos
                             val sp = speed
-                            set(job.id) { it.copy(done = p, total = size, speed = sp) }
+                            setIfRunning(job.id) { it.copy(done = p, total = size, speed = sp) }
                         }
                         if (got < len) break
                     }
@@ -236,11 +290,11 @@ object Downloads {
             if (!tmp.renameTo(target)) throw IOException("받은 파일을 저장하지 못했어요")
             part = null
             LocalFiles.scan(target)
-            set(job.id) { it.copy(status = DownloadStatus.DONE, done = it.total, speed = 0) }
+            setIfRunning(job.id) { it.copy(status = DownloadStatus.DONE, done = it.total, speed = 0) }
         } catch (e: CancellationException) {
-            set(job.id) { it.copy(status = DownloadStatus.CANCELED, speed = 0) }
+            setIfRunning(job.id) { it.copy(status = DownloadStatus.CANCELED, speed = 0) }
         } catch (e: Throwable) {
-            set(job.id) { it.copy(status = DownloadStatus.FAILED, error = e.describe(), speed = 0) }
+            setIfRunning(job.id) { it.copy(status = DownloadStatus.FAILED, error = e.describe(), speed = 0) }
         } finally {
             part?.delete()
         }

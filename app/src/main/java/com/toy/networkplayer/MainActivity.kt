@@ -78,6 +78,8 @@ class MainActivity : ComponentActivity() {
                 val stack = remember { mutableStateListOf<Screen>(Screen.Servers) }
                 fun push(s: Screen) = stack.add(s)
                 fun pop() {
+                    // 뒤로 버튼을 빠르게 두 번 누르면 첫 화면까지 빼 버려 앱이 꺼지던 것을 막는다.
+                    if (stack.size <= 1) return
                     // 검색 화면을 닫으면 돌고 있던 검색도 멈춘다.
                     (stack.removeAt(stack.lastIndex) as? Screen.Search)?.memory?.dispose()
                 }

@@ -1,13 +1,15 @@
 package com.toy.networkplayer.ui
 
 import android.graphics.Bitmap
+import com.toy.networkplayer.data.describe
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -94,28 +96,28 @@ private fun ZoomablePhoto(server: ServerConfig, entry: SmbEntry, onTap: () -> Un
                     },
                 )
             }
-            .pointerInput(scale > 1f) {
-                // 확대 안 된 상태에서는 좌우 스와이프를 페이저에 양보하려고, 확대 중일 때만 이동을 받는다.
-                if (scale > 1f) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, 6f)
-                        offset = if (scale == 1f) Offset.Zero else offset + pan
-                    }
-                } else {
-                    // 손가락 두 개일 때만 확대를 잡는다. 한 손가락 스와이프는 그대로 페이저로 간다.
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        do {
-                            val event = awaitPointerEvent()
-                            if (event.changes.count { it.pressed } >= 2) {
-                                val zoom = event.calculateZoom()
-                                if (zoom != 1f) {
-                                    scale = (scale * zoom).coerceIn(1f, 6f)
-                                    event.changes.forEach { it.consume() }
-                                }
-                            }
-                        } while (event.changes.any { it.pressed } && scale == 1f)
-                    }
+            // 확대/이동을 한 곳에서 받는다. 예전엔 확대가 시작되는 순간 제스처 처리기가 바뀌면서
+            // 두 손가락 확대가 첫 프레임에 끊겨, 손을 뗐다가 다시 벌려야 했다.
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val fingers = event.changes.count { it.pressed }
+                        // 확대 안 된 상태의 한 손가락 스와이프는 그대로 페이저(옆 사진 넘기기)로 보낸다.
+                        if (fingers >= 2 || scale > 1f) {
+                            scale = (scale * event.calculateZoom()).coerceIn(1f, 6f)
+                            val pan = event.calculatePan()
+                            // 확대한 만큼만 움직이게 해서 사진이 화면 밖으로 사라지지 않게 한다.
+                            val maxX = size.width * (scale - 1f) / 2f
+                            val maxY = size.height * (scale - 1f) / 2f
+                            offset = if (scale == 1f) Offset.Zero else Offset(
+                                (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                (offset.y + pan.y).coerceIn(-maxY, maxY),
+                            )
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
                 }
             },
         contentAlignment = Alignment.Center,
@@ -135,7 +137,7 @@ private fun ZoomablePhoto(server: ServerConfig, entry: SmbEntry, onTap: () -> Un
                 },
             )
             else -> Text(
-                "사진을 불러오지 못했어요\n${result.exceptionOrNull()?.message ?: "지원하지 않는 형식"}",
+                "사진을 불러오지 못했어요\n${result.exceptionOrNull()?.describe() ?: "지원하지 않는 형식"}",
                 color = Color.White,
             )
         }

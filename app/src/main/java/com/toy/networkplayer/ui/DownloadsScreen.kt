@@ -189,7 +189,7 @@ private fun DownloadRow(t: DownloadTask, onPlay: (SmbEntry) -> Unit, onOpenFolde
                             append("${formatBytes(t.done)} / ${formatBytes(t.total)}")
                             if (t.speed > 0) {
                                 append(" · ${formatBytes(t.speed)}/s")
-                                val leftSec = (t.total - t.done) / t.speed
+                                val leftSec = (t.total - t.done).coerceAtLeast(0L) / t.speed
                                 append(" · 남은 시간 ${leftSec / 60}분 ${leftSec % 60}초")
                             }
                         }
