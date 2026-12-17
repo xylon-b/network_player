@@ -29,6 +29,8 @@ class DownloadService : Service() {
     /** 끝 알림을 이미 띄웠는지. 목록을 비우는 등 끝난 뒤의 변화마다 '완료' 알림이 다시 뜨지 않게. */
     private var finished = false
     private var lastStartId = 0
+    /** 이번에 받는 동안 대기/진행 중이었던 항목들. 끝 알림에서 이것들만 센다(예전 기록까지 세지 않게). */
+    private val session = mutableSetOf<Long>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -46,6 +48,7 @@ class DownloadService : Service() {
             started = true
             scope.launch {
                 Downloads.tasks.collect { tasks ->
+                    tasks.forEach { if (it.active) session += it.id }
                     if (tasks.none { it.active }) {
                         if (!finished) {
                             finished = true
@@ -82,8 +85,10 @@ class DownloadService : Service() {
     private fun finish(tasks: List<DownloadTask>) {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         // 끝났다는 알림을 하나 남긴다(눌러서 지울 수 있게).
-        val done = tasks.count { it.status == DownloadStatus.DONE }
-        val failed = tasks.count { it.status == DownloadStatus.FAILED }
+        val mine = tasks.filter { it.id in session }
+        session.clear()
+        val done = mine.count { it.status == DownloadStatus.DONE }
+        val failed = mine.count { it.status == DownloadStatus.FAILED }
         if (done + failed > 0) {
             val text = buildString {
                 append("${done}개 받음")

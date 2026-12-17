@@ -103,7 +103,9 @@ object Favorites {
     fun deleted(server: ServerConfig, entry: SmbEntry) {
         val prefix = entry.path.lowercase() + server.separator
         val gone = items.entries.filter { (k, f) ->
-            k == key(entry) ||
+            // 파일은 이름으로 묶여 있지만, 그 좋아요가 다른 곳(PC 원본 등)에서 누른 것이면 남겨 둔다.
+            // 폰에 받은 사본을 지웠다고 PC 원본의 좋아요까지 사라지던 문제.
+            (k == key(entry) && (entry.isDirectory || (f.serverId == server.id && f.share == server.share && f.path.equals(entry.path, ignoreCase = true)))) ||
                 (entry.isDirectory && f.serverId == server.id && f.share == server.share && f.path.lowercase().startsWith(prefix))
         }.map { it.key }
         if (gone.isEmpty()) return

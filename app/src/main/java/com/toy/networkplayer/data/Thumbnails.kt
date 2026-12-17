@@ -101,9 +101,10 @@ object Thumbnails {
             if (file != null) {
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        val tmp = File(file.path + ".tmp")
+                        // 같은 썸네일을 둘이 동시에 저장해도 서로의 임시 파일을 덮어쓰지 않게 이름을 다르게 한다.
+                        val tmp = File(file.path + "." + java.util.UUID.randomUUID() + ".tmp")
                         FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-                        tmp.renameTo(file)
+                        if (!tmp.renameTo(file)) tmp.delete()
                     }
                 }
             }

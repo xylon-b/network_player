@@ -244,6 +244,7 @@ fun BrowserScreen(
     var shuffled by remember(server, path) { mutableStateOf(memory.shuffled) }
     var shuffleDialog by remember { mutableStateOf(false) }
     var shuffleProgress by remember { mutableStateOf<String?>(null) }
+    var shuffleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var shuffleOptions by remember {
         mutableStateOf(
             ShuffleOptions(
@@ -269,7 +270,9 @@ fun BrowserScreen(
             .putString("shuffle_bias", options.bias.name)
             .apply()
         val videos = all.filter { it.kind == MediaKind.VIDEO }
-        scope.launch {
+        // 길이 확인 중에 다시 섞기를 누르면 앞의 작업을 멈추고 새로 한다(둘이 번갈아 결과를 덮어쓰지 않게).
+        shuffleJob?.cancel()
+        shuffleJob = scope.launch {
             if (SmartShuffle.needsDuration(options)) {
                 // 이미 확인한 영상은 건너뛰고, 처음 보는 영상만 여러 개 동시에 읽는다.
                 val unknown = videos.filter { !WatchHistory.hasDuration(it) }
@@ -313,6 +316,8 @@ fun BrowserScreen(
 
     fun setSort(o: SortOrder) {
         sort = o
+        // 정렬을 바꾸면 랜덤 순서를 풀어서 고른 정렬이 바로 보이게 한다.
+        shuffled = null
         prefs.edit().putString("sort", o.name).apply()
         menuOpen = false
     }
@@ -324,6 +329,7 @@ fun BrowserScreen(
         memory.entries = updated
         state = LoadState.Loaded(updated)
         shuffled = shuffled?.let { list -> if (new == null) list.filter { it != old } else list.map { if (it == old) new else it } }
+            ?.takeIf { it.isNotEmpty() }
     }
 
     fun doRename(e: SmbEntry, newName: String) {
@@ -349,9 +355,15 @@ fun BrowserScreen(
         }
     }
 
+    /**
+     * 지금 화면에 보이는 항목. 랜덤 정렬 중이면 섞인 목록만 보인다.
+     * '모두 선택'과 선택 작업은 이것만 대상으로 한다(안 보이는 폴더 전체가 같이 지워질 뻔했다).
+     */
+    fun visibleEntries(): List<SmbEntry> = shuffled ?: (state as? LoadState.Loaded)?.entries.orEmpty()
+
     fun selectedEntries(): List<SmbEntry> {
         val keys = selection ?: return emptyList()
-        return (state as? LoadState.Loaded)?.entries?.filter { selectKey(it) in keys } ?: emptyList()
+        return visibleEntries().filter { selectKey(it) in keys }
     }
 
     fun doBulkDelete() {
@@ -450,7 +462,7 @@ fun BrowserScreen(
         topBar = {
             val sel = selection
             if (sel != null) {
-                val all = (state as? LoadState.Loaded)?.entries.orEmpty()
+                val all = visibleEntries()
                 SelectionTopBar(
                     count = sel.size,
                     total = all.size,
@@ -482,7 +494,7 @@ fun BrowserScreen(
                         IconButton(onClick = onOpenSearch) { Icon(Icons.Default.Search, "검색") }
                     }
                     IconButton(onClick = onOpenFavorites) { Icon(Icons.Default.Favorite, "즐겨찾기") }
-                    IconButton(onClick = { reload++ }) { Icon(Icons.Default.Refresh, "새로고침") }
+                    IconButton(onClick = { shuffled = null; reload++ }) { Icon(Icons.Default.Refresh, "새로고침") }
                     Box {
                         IconButton(onClick = { menuOpen = true }) {
                             Icon(if (columns == 0) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView, "보기 방식")

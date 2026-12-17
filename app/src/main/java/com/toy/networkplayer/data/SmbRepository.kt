@@ -93,7 +93,8 @@ object SmbRepository {
         val session = session(server)
         val shares = live!!.shares
         shares[server.share]?.let { if (it.isConnected) return it }
-        val share = session.connectShare(server.share) as DiskShare
+        val share = session.connectShare(server.share) as? DiskShare
+            ?: throw java.io.IOException("'${server.share}'는 파일 공유 폴더가 아니에요")
         shares[server.share] = share
         return share
     }
@@ -307,7 +308,9 @@ object SmbRepository {
 
 /** "2.mp4"가 "10.mp4"보다 앞에 오도록 숫자를 숫자로 비교한다. */
 object NaturalOrder : Comparator<String> {
-    private val chunk = Regex("\\d+|\\D+")
+    // 숫자는 0~9만 숫자로 본다. 전각 숫자(１２) 등을 정규식과 다르게 판단하면 비교 규칙이 어긋나
+    // "Comparison method violates its general contract" 오류로 앱이 꺼질 수 있었다.
+    private val chunk = Regex("[0-9]+|[^0-9]+")
 
     override fun compare(a: String, b: String): Int {
         val ca = chunk.findAll(a.lowercase()).map { it.value }.toList()
@@ -315,7 +318,7 @@ object NaturalOrder : Comparator<String> {
         for (i in 0 until minOf(ca.size, cb.size)) {
             val x = ca[i]
             val y = cb[i]
-            val r = if (x[0].isDigit() && y[0].isDigit()) {
+            val r = if (x[0] in '0'..'9' && y[0] in '0'..'9') {
                 val nx = x.trimStart('0')
                 val ny = y.trimStart('0')
                 if (nx.length != ny.length) nx.length - ny.length else nx.compareTo(ny)
