@@ -130,12 +130,12 @@ object FlatView {
     }
 
     private fun write(list: List<SmbEntry>) = JSONArray().apply {
-        list.forEach { put(JSONObject().put("n", it.name).put("p", it.path).put("z", it.size).put("m", it.modified)) }
+        list.forEach { put(JSONObject().put("n", it.name).put("p", it.path).put("z", it.size).put("m", it.modified).put("c", it.created)) }
     }
 
     private fun read(a: JSONArray) = (0 until a.length()).map {
         val o = a.getJSONObject(it)
-        SmbEntry(name = o.getString("n"), path = o.getString("p"), isDirectory = false, size = o.optLong("z"), modified = o.optLong("m"))
+        SmbEntry(name = o.getString("n"), path = o.getString("p"), isDirectory = false, size = o.optLong("z"), modified = o.optLong("m"), created = o.optLong("c"))
     }
 
     /** 펼친 목록에서 영상이 들어 있는 폴더를 root 기준으로 보여줄 때 쓴다. 바로 아래면 빈 문자열. */

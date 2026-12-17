@@ -2,6 +2,7 @@ package com.toy.networkplayer.ui
 
 import com.toy.networkplayer.data.VideoSetting
 import com.toy.networkplayer.data.VideoSettings
+import com.toy.networkplayer.data.PlaybackIssues
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Favorite
 import com.toy.networkplayer.data.Favorites
@@ -521,6 +522,13 @@ fun PlayerScreen(
                 if (player.videoTracksCount == 0) {
                     // 소리만 있는 파일
                     if (switching) switching = false
+                } else if (load.voutCount == 0 && player.voutCount > 0) {
+                    // 화면 붙음 알림이 이 영상을 받을 준비가 되기 전에 와서 놓친 경우(빨리 열리는 영상).
+                    // 실제로는 화면이 나오고 있으니 다시 불러오지 않고 상태만 맞춘다.
+                    load.voutCount = player.voutCount
+                    readVideoAspect(player)?.let { videoAspect = it }
+                    switching = false
+                    noVoutSince = 0L
                 } else if (load.voutCount == 0) {
                     val wall = System.currentTimeMillis()
                     if (noVoutSince == 0L) {
@@ -530,9 +538,11 @@ fun PlayerScreen(
                             recoveries++
                             if (recoveries >= 2 && decoder != DECODER_SW) softwareFallback = true
                             showHud("화면이 안 나와서 다시 불러왔어요")
+                            PlaybackIssues.record(server, videos[index], videoInfo(player))
                             reload(player.time)
                         } else {
                             error = "영상 화면을 띄우지 못했어요. 옵션에서 디코더를 바꿔 보세요"
+                            PlaybackIssues.record(server, videos[index], videoInfo(player), failed = true)
                         }
                         break
                     }
@@ -580,6 +590,7 @@ fun PlayerScreen(
                 // 두 번째로 굳으면 이 영상은 소프트웨어로 돌린다.
                 if (recoveries >= 2 && decoder != DECODER_SW) softwareFallback = true
                 showHud("화면이 멈춰서 다시 불러왔어요")
+                PlaybackIssues.record(server, videos[index], videoInfo(player))
                 reload(now)
                 break
             }
@@ -1012,6 +1023,13 @@ private val SCALES = listOf(
     AspectOption("4:3", FitMode.FIT, 4f / 3f),
     AspectOption("1:1", FitMode.FIT, 1f),
 )
+
+/** 다시 인코딩 목록에 남길 영상 정보(코덱, 해상도, 프레임). 모르면 빈 문자열. */
+private fun videoInfo(player: MediaPlayer): String = runCatching {
+    val t = player.currentVideoTrack ?: return@runCatching ""
+    val fps = if (t.frameRateDen > 0) "%.2ffps".format(t.frameRateNum.toFloat() / t.frameRateDen) else ""
+    listOf(t.codec ?: "", if (t.width > 0) "${t.width}x${t.height}" else "", fps).filter { it.isNotBlank() }.joinToString(" · ")
+}.getOrDefault("")
 
 /** 영상 트랙의 표시 비율. 휴대폰 세로 영상처럼 회전 정보가 있으면 가로세로를 바꾼다. */
 private fun readVideoAspect(player: MediaPlayer): Float? {

@@ -203,6 +203,7 @@ object SmbRepository {
                     isDirectory = it.fileAttributes and dirMask != 0L,
                     size = it.endOfFile,
                     modified = runCatching { it.lastWriteTime.toEpochMillis() }.getOrDefault(0L),
+                    created = runCatching { it.creationTime.toEpochMillis() }.getOrDefault(0L),
                 )
             }
             .sortedWith(compareBy<SmbEntry> { !it.isDirectory }.thenBy(NaturalOrder) { it.name })

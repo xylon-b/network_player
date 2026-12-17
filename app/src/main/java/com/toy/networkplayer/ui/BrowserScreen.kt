@@ -102,8 +102,10 @@ import com.toy.networkplayer.data.NaturalOrder
 enum class SortOrder(val label: String) {
     NAME("이름순 (가나다)"),
     NAME_DESC("이름 역순"),
-    NEWEST("최신 날짜순"),
-    OLDEST("오래된 날짜순"),
+    NEWEST("최신 날짜순 (파일 수정일)"),
+    OLDEST("오래된 날짜순 (파일 수정일)"),
+    ADDED_NEW("최근 추가순"),
+    ADDED_OLD("먼저 추가한 순"),
     LARGEST("큰 파일순"),
     SMALLEST("작은 파일순"),
     LONGEST("긴 영상순"),
@@ -119,6 +121,9 @@ enum class SortOrder(val label: String) {
             NAME_DESC -> byName.reversed()
             NEWEST -> compareByDescending<SmbEntry> { it.modified }.then(byName)
             OLDEST -> compareBy<SmbEntry> { it.modified }.then(byName)
+            // 폴더에 넣은 시각(만든 날짜). 모르면 수정일로 대신한다.
+            ADDED_NEW -> compareByDescending<SmbEntry> { addedAt(it) }.then(byName)
+            ADDED_OLD -> compareBy<SmbEntry> { addedAt(it) }.then(byName)
             // 폴더는 크기가 0이라 크기 정렬일 때는 이름순으로 둔다.
             LARGEST -> compareByDescending<SmbEntry> { it.size }.then(byName)
             SMALLEST -> compareBy<SmbEntry> { it.size }.then(byName)
@@ -131,6 +136,8 @@ enum class SortOrder(val label: String) {
 
     companion object {
         fun from(name: String?) = entries.firstOrNull { it.name == name } ?: NAME
+
+        private fun addedAt(e: SmbEntry): Long = if (e.created > 0) e.created else e.modified
 
         private fun knownDuration(e: SmbEntry): Long = if (e.kind == MediaKind.VIDEO) WatchHistory.duration(e) else 0L
     }
