@@ -637,7 +637,7 @@ fun BrowserScreen(
                                 items(shown, key = { it.path + "|" + it.name }) { e ->
                                     val sel = selection
                                     ListItem(
-                                        modifier = Modifier.tvFocus().combinedClickable(onLongClick = { like(e) }) { open(e) },
+                                        modifier = Modifier.tvPress(onClick = { open(e) }, onLongClick = { like(e) }).tvFocus().combinedClickable(onLongClick = { like(e) }) { open(e) },
                                         leadingContent = { Icon(iconOf(e), null) },
                                         trailingContent = when {
                                             sel != null -> { { SelectMark(selectKey(e) in sel) } }
@@ -741,7 +741,7 @@ fun Tile(
     }
     // 썸네일을 만들 때 영상 길이도 같이 기록되므로 썸네일이 생기면 다시 읽는다.
     val durationMs = remember(e.path, thumb) { if (e.kind == MediaKind.VIDEO) WatchHistory.duration(e) else 0L }
-    Column(Modifier.tvFocus().combinedClickable(onLongClick = onLongClick, onClick = onClick)) {
+    Column(Modifier.tvPress(onClick, onLongClick).tvFocus().combinedClickable(onLongClick = onLongClick, onClick = onClick)) {
         Box(
             Modifier
                 .fillMaxWidth()
