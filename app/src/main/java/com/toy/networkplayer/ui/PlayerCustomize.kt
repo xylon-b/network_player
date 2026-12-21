@@ -55,6 +55,11 @@ private const val KEY_SHUFFLE = "shuffle_play"
 private const val KEY_BRIGHT_MODE = "brightness_mode"
 private const val KEY_BRIGHT_LAST = "brightness_last"
 private const val KEY_BRIGHT_FIXED = "brightness_fixed"
+private const val KEY_FAB_SCALE = "fab_scale"
+private const val KEY_CTRL_SCALE = "ctrl_scale"
+
+/** 플로팅 버튼 크기 배율 범위. 1이 기본 크기. */
+val BUTTON_SCALE_RANGE = 0.6f..1.6f
 
 object PlayerPrefs {
     fun hiddenItems(prefs: SharedPreferences): Set<PanelItem> {
@@ -100,6 +105,20 @@ object PlayerPrefs {
         BrightnessMode.SYSTEM -> -1f
     }
 
+    /** 옵션 버튼(네모) 크기 배율. */
+    fun fabScale(prefs: SharedPreferences) = prefs.getFloat(KEY_FAB_SCALE, 1f).coerceIn(BUTTON_SCALE_RANGE)
+
+    fun setFabScale(prefs: SharedPreferences, v: Float) {
+        prefs.edit().putFloat(KEY_FAB_SCALE, v).apply()
+    }
+
+    /** 플로팅 제어버튼 묶음 크기 배율. */
+    fun ctrlScale(prefs: SharedPreferences) = prefs.getFloat(KEY_CTRL_SCALE, 1f).coerceIn(BUTTON_SCALE_RANGE)
+
+    fun setCtrlScale(prefs: SharedPreferences, v: Float) {
+        prefs.edit().putFloat(KEY_CTRL_SCALE, v).apply()
+    }
+
     fun shufflePlay(prefs: SharedPreferences) = prefs.getBoolean(KEY_SHUFFLE, false)
 
     fun setShufflePlay(prefs: SharedPreferences, on: Boolean) {
@@ -119,6 +138,10 @@ fun PlayerSettingsDialog(
     onBrightnessMode: (BrightnessMode) -> Unit,
     fixedBrightness: Float,
     onFixedBrightness: (Float) -> Unit,
+    fabScale: Float,
+    onFabScale: (Float) -> Unit,
+    ctrlScale: Float,
+    onCtrlScale: (Float) -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -145,7 +168,11 @@ fun PlayerSettingsDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    ScaleSlider("플로팅 제어버튼 크기", ctrlScale, onCtrlScale)
                 }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("옵션 버튼", style = MaterialTheme.typography.titleSmall)
+                ScaleSlider("크기", fabScale, onFabScale)
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("재생 화면 밝기", style = MaterialTheme.typography.titleSmall)
                 Row(
@@ -197,5 +224,21 @@ fun PlayerSettingsDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+    )
+}
+
+/** 버튼 크기 슬라이더. 10% 단위로 맞춰지고, 움직이는 즉시 화면에 반영된다. */
+@Composable
+private fun ScaleSlider(label: String, value: Float, onChange: (Float) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Text("${(value * 100).roundToInt()}%", style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = { onChange(1f) }) { Text("기본") }
+    }
+    Slider(
+        value = value,
+        onValueChange = { onChange((it * 10).roundToInt() / 10f) },
+        valueRange = BUTTON_SCALE_RANGE,
+        steps = ((BUTTON_SCALE_RANGE.endInclusive - BUTTON_SCALE_RANGE.start) * 10).roundToInt() - 1,
     )
 }

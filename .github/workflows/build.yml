@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Releases에 APK를 올리기 위해 쓰기 권한이 필요하다.
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -33,6 +37,32 @@ jobs:
         with:
           name: network-player-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      # 폰(깃허브 앱·브라우저)에서 바로 받을 수 있게 Releases에 APK를 올린다(zip 없이).
+      # main에 합쳐진 빌드는 'latest', PR 빌드는 'pr-번호'에 매번 새것으로 바꿔 올린다.
+      - name: Publish APK to Releases
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            TAG="pr-${{ github.event.pull_request.number }}"
+            TITLE="PR #${{ github.event.pull_request.number }} 테스트 버전"
+            SHA="${{ github.event.pull_request.head.sha }}"
+            EXTRA="--prerelease"
+          else
+            TAG="latest"
+            TITLE="최신 버전 (${{ github.ref_name }})"
+            SHA="${{ github.sha }}"
+            EXTRA="--latest"
+          fi
+          cp app/build/outputs/apk/debug/app-debug.apk network-player.apk
+          NOTES="빌드 시각: $(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M') (한국 시간)
+          커밋: ${SHA:0:7} $(git log -1 --format=%s "$SHA" 2>/dev/null || true)
+
+          network-player.apk 를 폰에서 눌러 설치하세요. 기존 앱 위에 그대로 덮어 설치돼요."
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" network-player.apk --target "$SHA" --title "$TITLE" --notes "$NOTES" $EXTRA
 
       # 플레이스토어용 (업로드 키로 서명한 AAB)
       - name: Restore upload key

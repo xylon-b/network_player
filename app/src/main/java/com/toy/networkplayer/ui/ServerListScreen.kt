@@ -99,7 +99,7 @@ fun ServerListScreen(
         LazyColumn(Modifier.fillMaxSize().padding(padding)) {
             item(key = "local") {
                 ListItem(
-                    modifier = Modifier.clickable(onClick = onOpenLocal),
+                    modifier = Modifier.tvFocus().clickable(onClick = onOpenLocal),
                     leadingContent = { Icon(Icons.Default.PhoneAndroid, null, tint = MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text("내 폰") },
                     supportingContent = { Text("휴대폰 저장공간 · 받은 영상 보기, 파일 정리") },
@@ -123,7 +123,7 @@ fun ServerListScreen(
             }
             items(servers, key = { it.id }) { s ->
                 ListItem(
-                    modifier = Modifier.clickable { onOpen(s) },
+                    modifier = Modifier.tvFocus().clickable { onOpen(s) },
                     leadingContent = { Icon(Icons.Default.Computer, null) },
                     headlineContent = { Text(s.displayName) },
                     supportingContent = { Text("smb://${s.host}/${s.share}".trimEnd('/')) },
