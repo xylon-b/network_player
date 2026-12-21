@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -226,6 +227,7 @@ fun SettingsScreen(
     var isDefault by remember { mutableStateOf(AppSettings.isDefaultDownloadDir(context)) }
     var access by remember { mutableStateOf(LocalFiles.hasAccess(context)) }
     var reencodeOpen by remember { mutableStateOf(false) }
+    var hiddenOpen by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -253,7 +255,7 @@ fun SettingsScreen(
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
             SectionTitle("다운로드")
             ListItem(
-                modifier = Modifier.clickable(onClick = onPickDownloadDir),
+                modifier = Modifier.tvFocus().clickable(onClick = onPickDownloadDir),
                 leadingContent = { Icon(Icons.Default.Folder, null) },
                 headlineContent = { Text("저장 위치") },
                 supportingContent = { Text(LocalFiles.pretty(dir.absolutePath) + if (isDefault) " (기본)" else "") },
@@ -272,7 +274,7 @@ fun SettingsScreen(
                 )
             }
             ListItem(
-                modifier = Modifier.clickable(onClick = onOpenDownloads),
+                modifier = Modifier.tvFocus().clickable(onClick = onOpenDownloads),
                 leadingContent = { Icon(Icons.Default.Download, null) },
                 headlineContent = { Text("다운로드 목록") },
             )
@@ -291,10 +293,22 @@ fun SettingsScreen(
                 supportingContent = { Text(if (access) "허용됨 · 내 폰 탐색기와 다운로드를 쓸 수 있어요" else "허용 안 됨 · 눌러서 허용하기") },
             )
             HorizontalDivider()
+            SectionTitle("숨긴 폴더")
+            ListItem(
+                modifier = Modifier.tvFocus().clickable { hiddenOpen = true },
+                leadingContent = { Icon(Icons.Default.VisibilityOff, null) },
+                headlineContent = { Text("이 기기에서 숨긴 폴더") },
+                supportingContent = {
+                    val n = com.toy.networkplayer.data.HiddenFolders.all().size
+                    Text(if (n > 0) "${n}개 · 보거나 다시 보이게 하려면 PIN이 필요해요" else "폴더를 꾹 눌러 '이 기기에서 숨기기'로 추가해요")
+                },
+            )
+            if (hiddenOpen) HiddenFoldersDialog(onDismiss = { hiddenOpen = false })
+            HorizontalDivider()
             SectionTitle("재생 문제")
             val flaggedCount = com.toy.networkplayer.data.PlaybackIssues.flagged().size
             ListItem(
-                modifier = Modifier.clickable { reencodeOpen = true },
+                modifier = Modifier.tvFocus().clickable { reencodeOpen = true },
                 leadingContent = { Icon(Icons.Default.Movie, null) },
                 headlineContent = { Text("다시 인코딩할 영상") },
                 supportingContent = { Text(if (flaggedCount > 0) "${flaggedCount}개 · 눌러서 목록 보기, PC용 파일 저장" else "화면 문제가 2번 이상 생긴 영상이 여기에 모여요") },
@@ -302,7 +316,7 @@ fun SettingsScreen(
             if (reencodeOpen) ReencodeDialog(onDismiss = { reencodeOpen = false })
             HorizontalDivider()
             ListItem(
-                modifier = Modifier.clickable(onClick = onOpenAbout),
+                modifier = Modifier.tvFocus().clickable(onClick = onOpenAbout),
                 leadingContent = { Icon(Icons.Default.Info, null) },
                 headlineContent = { Text("앱 정보 · 오픈소스 라이선스") },
             )

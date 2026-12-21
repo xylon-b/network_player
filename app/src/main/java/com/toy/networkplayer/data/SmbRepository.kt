@@ -206,6 +206,8 @@ object SmbRepository {
                     created = runCatching { it.creationTime.toEpochMillis() }.getOrDefault(0L),
                 )
             }
+            // 이 기기에서 숨긴 폴더는 목록, 펼쳐 보기, 검색 어디에도 나오지 않게 여기서 뺀다.
+            .filter { !HiddenFolders.isHidden(server, it) }
             .sortedWith(compareBy<SmbEntry> { !it.isDirectory }.thenBy(NaturalOrder) { it.name })
             .toList()
     }

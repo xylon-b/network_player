@@ -66,6 +66,7 @@ object LocalFiles {
         files.asSequence()
             .filter { showHidden || !it.name.startsWith(".") }
             .map { entryOf(it) }
+            .filter { !HiddenFolders.isHidden(ServerConfig.LOCAL, it) }
             .sortedWith(compareBy<SmbEntry> { !it.isDirectory }.thenBy(NaturalOrder) { it.name })
             .toList()
     }

@@ -2,6 +2,7 @@
 
 package com.toy.networkplayer.ui
 
+import com.toy.networkplayer.data.HiddenFolders
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -29,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.OpenInNew
@@ -191,6 +193,7 @@ fun LocalBrowserScreen(
         menuOpen = false
     }
     var actionTarget by remember { mutableStateOf<SmbEntry?>(null) }
+    var hideTarget by remember { mutableStateOf<SmbEntry?>(null) }
     var renameTarget by remember { mutableStateOf<SmbEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<SmbEntry?>(null) }
     var newFolder by remember { mutableStateOf(false) }
@@ -309,9 +312,9 @@ fun LocalBrowserScreen(
             // 새로고침(reload)이 아니면 저장된 목록을 쓰고, 30분 안에 훑은 것이면 다시 훑지 않는다.
             val cached = if (memory.entries == null && reload == 0) FlatView.loadCache(flatKey) else null
             if (cached != null) {
-                memory.entries = cached.videos
+                memory.entries = HiddenFolders.visible(server, cached.videos)
                 memory.flatSubs = cached.subtitles
-                state = LocalState.Loaded(cached.videos)
+                state = LocalState.Loaded(memory.entries!!)
             }
             if (cached != null && FlatView.isFresh(cached)) {
                 memory.flatDone = true
@@ -467,7 +470,7 @@ fun LocalBrowserScreen(
                                 LazyColumn(Modifier.fillMaxSize(), state = rememberListState(memory.scroll)) {
                                     items(shown, key = { it.path }) { e ->
                                         ListItem(
-                                            modifier = Modifier.combinedClickable(onLongClick = { longPress(e) }) { open(e) },
+                                            modifier = Modifier.tvFocus().combinedClickable(onLongClick = { longPress(e) }) { open(e) },
                                             leadingContent = { Icon(iconOf(e), null, tint = if (e.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
                                             trailingContent = when {
                                                 selection != null -> { { SelectMark(e.path in selection.orEmpty()) } }
@@ -519,7 +522,12 @@ fun LocalBrowserScreen(
             onShare = { actionTarget = null; shareFile(context, e) },
             onOpenWith = { actionTarget = null; openWithOtherApp(context, e) },
             onDelete = { actionTarget = null; deleteTarget = e },
+            onHide = { actionTarget = null; hideTarget = e },
         )
+    }
+    HideFolderFlow(server, hideTarget) { hidden ->
+        hideTarget?.let { h -> if (hidden) current()?.let { setEntries(it.filter { x -> x != h }) } }
+        hideTarget = null
     }
     renameTarget?.let { e -> RenameDialog(entry = e, onDismiss = { renameTarget = null }, onConfirm = { doRename(e, it) }) }
     deleteTarget?.let { e -> DeleteDialog(entry = e, onDismiss = { deleteTarget = null }, onConfirm = { doDelete(e) }, local = true) }
@@ -539,6 +547,7 @@ private fun LocalFileActionDialog(
     onOpenWith: () -> Unit,
     onDelete: () -> Unit,
     onSelect: () -> Unit,
+    onHide: () -> Unit,
 ) {
     val canLike = entry.kind == MediaKind.VIDEO || entry.kind == MediaKind.IMAGE
     val liked = Favorites.isFavorite(entry)
@@ -547,7 +556,7 @@ private fun LocalFileActionDialog(
     fun Action(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color? = null, onClick: () -> Unit) {
         ListItem(
             colors = colors,
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+            modifier = Modifier.fillMaxWidth().tvFocus().clickable(onClick = onClick),
             leadingContent = { if (tint != null) Icon(icon, null, tint = tint) else Icon(icon, null) },
             headlineContent = { if (tint == MaterialTheme.colorScheme.error) Text(label, color = tint) else Text(label) },
         )
@@ -558,6 +567,7 @@ private fun LocalFileActionDialog(
         text = {
             Column {
                 if (canLike) Action(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (liked) "좋아요 취소" else "좋아요", HEART, onLike)
+                if (entry.isDirectory) Action(Icons.Default.VisibilityOff, "이 기기에서 숨기기", onClick = onHide)
                 Action(Icons.Default.CheckCircle, "여러 개 선택하기", onClick = onSelect)
                 Action(Icons.Default.DriveFileRenameOutline, "이름 바꾸기", onClick = onRename)
                 Action(Icons.Default.DriveFileMove, "다른 폴더로 옮기기", onClick = onMove)

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -44,13 +45,14 @@ import com.toy.networkplayer.data.SmbEntry
 fun FileActionDialog(
     entry: SmbEntry,
     onDismiss: () -> Unit,
-    onLike: () -> Unit,
-    onRename: () -> Unit,
-    onDelete: () -> Unit,
+    onLike: (() -> Unit)?,
+    onRename: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
     onDownload: (() -> Unit)? = null,
     onSelect: (() -> Unit)? = null,
+    onHide: (() -> Unit)? = null,
 ) {
-    val canLike = entry.kind != MediaKind.OTHER
+    val canLike = entry.kind != MediaKind.OTHER && onLike != null
     val liked = Favorites.isFavorite(entry)
     val itemColors = ListItemDefaults.colors(containerColor = Color.Transparent)
     AlertDialog(
@@ -61,7 +63,7 @@ fun FileActionDialog(
                 if (canLike) {
                     ListItem(
                         colors = itemColors,
-                        modifier = Modifier.clickableRow(onLike),
+                        modifier = Modifier.clickableRow(onLike!!),
                         leadingContent = { Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null, tint = HEART) },
                         headlineContent = { Text(if (liked) "좋아요 취소" else "좋아요") },
                     )
@@ -82,18 +84,31 @@ fun FileActionDialog(
                         headlineContent = { Text(if (entry.isDirectory) "폴더째 내 폰에 받기" else "내 폰에 받기") },
                     )
                 }
-                ListItem(
-                    colors = itemColors,
-                    modifier = Modifier.clickableRow(onRename),
-                    leadingContent = { Icon(Icons.Default.DriveFileRenameOutline, null) },
-                    headlineContent = { Text("이름 바꾸기") },
-                )
-                ListItem(
-                    colors = itemColors,
-                    modifier = Modifier.clickableRow(onDelete),
-                    leadingContent = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
-                    headlineContent = { Text("지우기", color = MaterialTheme.colorScheme.error) },
-                )
+                if (onHide != null && entry.isDirectory) {
+                    ListItem(
+                        colors = itemColors,
+                        modifier = Modifier.clickableRow(onHide),
+                        leadingContent = { Icon(Icons.Default.VisibilityOff, null) },
+                        headlineContent = { Text("이 기기에서 숨기기") },
+                        supportingContent = { Text("다시 보려면 설정 > 숨긴 폴더 (PIN 필요)") },
+                    )
+                }
+                if (onRename != null) {
+                    ListItem(
+                        colors = itemColors,
+                        modifier = Modifier.clickableRow(onRename),
+                        leadingContent = { Icon(Icons.Default.DriveFileRenameOutline, null) },
+                        headlineContent = { Text("이름 바꾸기") },
+                    )
+                }
+                if (onDelete != null) {
+                    ListItem(
+                        colors = itemColors,
+                        modifier = Modifier.clickableRow(onDelete),
+                        leadingContent = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                        headlineContent = { Text("지우기", color = MaterialTheme.colorScheme.error) },
+                    )
+                }
             }
         },
         confirmButton = {},
@@ -101,7 +116,7 @@ fun FileActionDialog(
     )
 }
 
-private fun Modifier.clickableRow(onClick: () -> Unit) = this.fillMaxWidth().clickable(onClick = onClick)
+private fun Modifier.clickableRow(onClick: () -> Unit) = this.fillMaxWidth().tvFocus().clickable(onClick = onClick)
 
 /** 이름 바꾸기. 처음엔 확장자를 뺀 부분만 골라 둬서 바로 고쳐 쓸 수 있다. */
 @Composable

@@ -55,6 +55,8 @@ fun FavoritesScreen(
     // 서버가 지워진 항목은 열 수 없으니 뺀다.
     val all = Favorites.all()
         .mapNotNull { f -> byId[f.serverId]?.let { s -> s.copy(share = f.share) to f.entry } }
+        // 이 기기에서 숨긴 폴더 안의 것은 즐겨찾기에서도 안 보이게.
+        .filter { (s, e) -> !com.toy.networkplayer.data.HiddenFolders.isHidden(s, e) }
         .sortedBy { !it.second.isDirectory }
     val shown = all.filter { (_, e) ->
         when (filter) {

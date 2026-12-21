@@ -2,6 +2,7 @@
 
 package com.toy.networkplayer.ui
 
+import com.toy.networkplayer.data.HiddenFolders
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -232,6 +233,9 @@ fun BrowserScreen(
     var sort by remember { mutableStateOf(SortOrder.from(prefs.getString("sort", null))) }
     // 꾹 누른 파일(메뉴), 이름 바꾸는 중인 파일, 지우기 확인 중인 파일
     var actionTarget by remember { mutableStateOf<SmbEntry?>(null) }
+    var hideTarget by remember { mutableStateOf<SmbEntry?>(null) }
+    val tv = isTv()
+    val shareList = server.share.isBlank()
     var renameTarget by remember { mutableStateOf<SmbEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<SmbEntry?>(null) }
     var working by remember { mutableStateOf(false) }
@@ -397,9 +401,9 @@ fun BrowserScreen(
             // 새로고침(reload)이 아니면 저장된 목록을 쓰고, 30분 안에 훑은 것이면 다시 훑지 않는다.
             val cached = if (memory.entries == null && reload == 0) FlatView.loadCache(flatKey) else null
             if (cached != null) {
-                memory.entries = cached.videos
+                memory.entries = HiddenFolders.visible(server, cached.videos)
                 memory.flatSubs = cached.subtitles
-                state = LoadState.Loaded(cached.videos)
+                state = LoadState.Loaded(memory.entries!!)
             }
             if (cached != null && FlatView.isFresh(cached)) {
                 memory.flatDone = true
@@ -427,7 +431,7 @@ fun BrowserScreen(
         state = runCatching {
             if (server.share.isBlank()) {
                 // 공유 이름 없이 저장한 PC: 공유 폴더 목록을 첫 화면으로 보여준다.
-                SmbRepository.listShares(server).map { SmbEntry(name = it, path = "", isDirectory = true, size = 0) }
+                HiddenFolders.visible(server, SmbRepository.listShares(server).map { SmbEntry(name = it, path = "", isDirectory = true, size = 0) })
             } else {
                 SmbRepository.list(server, path)
             }
@@ -582,7 +586,8 @@ fun BrowserScreen(
                     val like: (SmbEntry) -> Unit = { e ->
                         if (selection != null) {
                             toggle(e)
-                        } else if (server.share.isNotBlank()) {
+                        } else if (server.share.isNotBlank() || e.isDirectory) {
+                            // 공유 목록 화면에서는 숨기기만 고를 수 있다.
                             (context as? android.app.Activity)?.window?.decorView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             actionTarget = e
                         }
@@ -591,12 +596,18 @@ fun BrowserScreen(
                         FileActionDialog(
                             entry = e,
                             onDismiss = { actionTarget = null },
-                            onLike = { actionTarget = null; toggleFavorite(context, server, e) },
-                            onRename = { actionTarget = null; renameTarget = e },
-                            onDelete = { actionTarget = null; deleteTarget = e },
-                            onDownload = { actionTarget = null; startDownload(server, listOf(e)) },
-                            onSelect = { actionTarget = null; selection = setOf(selectKey(e)) },
+                            onLike = if (shareList) null else { { actionTarget = null; toggleFavorite(context, server, e) } },
+                            // TV에서는 실수로 지우거나 바꾸지 않게 파일 정리 메뉴를 뺀다.
+                            onRename = if (shareList || tv) null else { { actionTarget = null; renameTarget = e } },
+                            onDelete = if (shareList || tv) null else { { actionTarget = null; deleteTarget = e } },
+                            onDownload = if (shareList || tv) null else { { actionTarget = null; startDownload(server, listOf(e)) } },
+                            onSelect = if (shareList || tv) null else { { actionTarget = null; selection = setOf(selectKey(e)) } },
+                            onHide = { actionTarget = null; hideTarget = e },
                         )
+                    }
+                    HideFolderFlow(server, hideTarget) { hidden ->
+                        hideTarget?.let { if (hidden) replaceEntry(it, null) }
+                        hideTarget = null
                     }
                     renameTarget?.let { e ->
                         RenameDialog(entry = e, onDismiss = { renameTarget = null }, onConfirm = { doRename(e, it) })
@@ -626,7 +637,7 @@ fun BrowserScreen(
                                 items(shown, key = { it.path + "|" + it.name }) { e ->
                                     val sel = selection
                                     ListItem(
-                                        modifier = Modifier.combinedClickable(onLongClick = { like(e) }) { open(e) },
+                                        modifier = Modifier.tvFocus().combinedClickable(onLongClick = { like(e) }) { open(e) },
                                         leadingContent = { Icon(iconOf(e), null) },
                                         trailingContent = when {
                                             sel != null -> { { SelectMark(selectKey(e) in sel) } }
@@ -730,7 +741,7 @@ fun Tile(
     }
     // 썸네일을 만들 때 영상 길이도 같이 기록되므로 썸네일이 생기면 다시 읽는다.
     val durationMs = remember(e.path, thumb) { if (e.kind == MediaKind.VIDEO) WatchHistory.duration(e) else 0L }
-    Column(Modifier.combinedClickable(onLongClick = onLongClick, onClick = onClick)) {
+    Column(Modifier.tvFocus().combinedClickable(onLongClick = onLongClick, onClick = onClick)) {
         Box(
             Modifier
                 .fillMaxWidth()

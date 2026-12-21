@@ -81,6 +81,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
@@ -186,6 +196,11 @@ fun PlayerScreen(
     // 화면 꾸미기 설정
     var hiddenItems by remember { mutableStateOf(PlayerPrefs.hiddenItems(prefs)) }
     var controlAlign by remember { mutableStateOf(PlayerPrefs.controlAlign(prefs)) }
+    // TV는 리모컨이라 끌어서 옮기는 플로팅 제어버튼 대신 아래 제어바를 쓴다.
+    val tv = isTv()
+    val barAlign = if (tv && controlAlign == ControlAlign.FLOAT) ControlAlign.CENTER else controlAlign
+    val rootFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
     var fabScale by remember { mutableFloatStateOf(PlayerPrefs.fabScale(prefs)) }
     var ctrlScale by remember { mutableFloatStateOf(PlayerPrefs.ctrlScale(prefs)) }
     var settingsOpen by remember { mutableStateOf(false) }
@@ -749,7 +764,63 @@ fun PlayerScreen(
         },
     )
 
-    Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { screenSize = it }) {
+    // TV 리모컨: 제어바가 숨어 있을 때 좌우 = 10초 이동(꾹 누르면 30초씩), 가운데 = 재생/일시정지,
+    // 위/아래/메뉴 = 제어바 열기. 제어바가 보이면 방향키는 버튼 사이를 옮겨 다닌다.
+    fun onRemoteKey(e: KeyEvent): Boolean {
+        if (e.type != KeyEventType.KeyDown) return false
+        val repeat = e.nativeKeyEvent.repeatCount
+        when (e.key) {
+            Key.MediaPlayPause -> { togglePlay(); return true }
+            Key.MediaPlay -> { player.play(); return true }
+            Key.MediaPause -> { player.pause(); return true }
+            Key.MediaNext -> { goNext(); return true }
+            Key.MediaPrevious -> { goPrev(); return true }
+            Key.MediaFastForward -> { skip(SKIP_MS); return true }
+            Key.MediaRewind -> { skip(-SKIP_MS); return true }
+        }
+        if (controlsVisible || panelOpen || settingsOpen) {
+            touch()
+            return false
+        }
+        return when (e.key) {
+            Key.DirectionLeft, Key.DirectionRight -> {
+                val step = if (repeat >= 3) SKIP_MS * 3 else SKIP_MS
+                skip(if (e.key == Key.DirectionRight) step else -step)
+                true
+            }
+            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                val wasPlaying = player.isPlaying
+                togglePlay()
+                showHud(if (wasPlaying) "일시정지" else "재생")
+                true
+            }
+            Key.DirectionUp, Key.DirectionDown, Key.Menu -> { touch(); true }
+            else -> false
+        }
+    }
+
+    if (tv) {
+        // 제어바가 뜨면 재생 버튼에, 숨으면 화면 전체에 리모컨 초점을 둔다.
+        LaunchedEffect(controlsVisible) {
+            delay(80)
+            runCatching { if (controlsVisible) playFocus.requestFocus() else rootFocus.requestFocus() }
+        }
+        BackHandler(enabled = controlsVisible || panelOpen) {
+            panelOpen = false
+            controlsVisible = false
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .onSizeChanged { screenSize = it }
+            .then(
+                if (tv) Modifier.onPreviewKeyEvent { onRemoteKey(it) }.focusRequester(rootFocus).focusable()
+                else Modifier,
+            ),
+    ) {
         AndroidView(
             // 회전을 위해 TextureView를 쓰고, 화면비는 영상 상자 크기로 직접 맞춘다(엔진은 상자를 꽉 채움).
             factory = { ctx ->
@@ -828,7 +899,8 @@ fun PlayerScreen(
                     length = length,
                     hasPrev = hasPrev,
                     hasNext = hasNext,
-                    align = controlAlign,
+                    align = barAlign,
+                    playFocus = if (tv) playFocus else null,
                     onPlayPause = { togglePlay(); touch() },
                     onSkip = { delta -> seekTo(time + delta); touch() },
                     onPrev = { goPrev(); touch() },
@@ -847,7 +919,7 @@ fun PlayerScreen(
                     },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
-                if (controlAlign == ControlAlign.FLOAT) {
+                if (barAlign == ControlAlign.FLOAT) {
                     FloatingControlBar(
                         prefs = prefs,
                         playing = playing,
@@ -1123,6 +1195,7 @@ private fun BottomBar(
     onDrag: (Float) -> Unit,
     onDragEnd: () -> Unit,
     modifier: Modifier = Modifier,
+    playFocus: FocusRequester? = null,
 ) {
     Column(
         modifier
@@ -1159,7 +1232,7 @@ private fun BottomBar(
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ControlButtons(playing, hasPrev, hasNext, onPlayPause, onSkip, onPrev, onNext)
+                ControlButtons(playing, hasPrev, hasNext, onPlayPause, onSkip, onPrev, onNext, playFocus = playFocus)
             }
         }
     }
@@ -1175,12 +1248,16 @@ private fun ControlButtons(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     gap: Dp = 12.dp,
+    playFocus: FocusRequester? = null,
 ) {
-    IconButton(onClick = onPrev, enabled = hasPrev) { Icon(Icons.Default.SkipPrevious, "이전", tint = barTint(hasPrev)) }
+    IconButton(onClick = onPrev, enabled = hasPrev, modifier = Modifier.tvFocus()) { Icon(Icons.Default.SkipPrevious, "이전", tint = barTint(hasPrev)) }
     Spacer(Modifier.width(gap))
-    IconButton(onClick = { onSkip(-SKIP_MS) }) { Icon(Icons.Default.Replay10, "10초 뒤로", tint = Color.White) }
+    IconButton(onClick = { onSkip(-SKIP_MS) }, modifier = Modifier.tvFocus()) { Icon(Icons.Default.Replay10, "10초 뒤로", tint = Color.White) }
     Spacer(Modifier.width(gap))
-    IconButton(onClick = onPlayPause, modifier = Modifier.size(56.dp)) {
+    IconButton(
+        onClick = onPlayPause,
+        modifier = Modifier.size(56.dp).then(if (playFocus != null) Modifier.focusRequester(playFocus) else Modifier).tvFocus(),
+    ) {
         Icon(
             if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
             if (playing) "일시정지" else "재생",
@@ -1189,9 +1266,9 @@ private fun ControlButtons(
         )
     }
     Spacer(Modifier.width(gap))
-    IconButton(onClick = { onSkip(SKIP_MS) }) { Icon(Icons.Default.Forward10, "10초 앞으로", tint = Color.White) }
+    IconButton(onClick = { onSkip(SKIP_MS) }, modifier = Modifier.tvFocus()) { Icon(Icons.Default.Forward10, "10초 앞으로", tint = Color.White) }
     Spacer(Modifier.width(gap))
-    IconButton(onClick = onNext, enabled = hasNext) { Icon(Icons.Default.SkipNext, "다음", tint = barTint(hasNext)) }
+    IconButton(onClick = onNext, enabled = hasNext, modifier = Modifier.tvFocus()) { Icon(Icons.Default.SkipNext, "다음", tint = barTint(hasNext)) }
 }
 
 /**
