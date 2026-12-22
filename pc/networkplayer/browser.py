@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QHBoxLayout,
     QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget
 
 from . import core
-from .style import ACCENT, HEART, SURFACE, SURFACE2, TEXT, TEXT_DIM, icon
+from .style import ACCENT, HEART, SURFACE2, TEXT, TEXT_DIM, icon
 from .thumbs import ThumbnailService
 
 IS_WIN = sys.platform == "win32"
@@ -652,8 +652,6 @@ class BrowserWidget(QWidget):
         def run(stop):
             return list(core.search_tree(root, q, stop))
 
-        def done(token, entries, err):
-            pass
         self._back.append(self.location)
         self.location = SEARCH
         self.path_edit.setText(f"'{q}' 검색 결과 ({root})")
@@ -825,8 +823,6 @@ class BrowserWidget(QWidget):
         if len(sel) != 1:
             return
         e = sel[0]
-        base, dot, ext = e.name.rpartition(".")
-        stem = base if dot and not e.is_dir else e.name
         name, ok = QInputDialog.getText(self, "이름 바꾸기", "새 이름", text=e.name)
         if not ok or not name.strip() or name.strip() == e.name:
             return

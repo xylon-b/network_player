@@ -6,10 +6,10 @@ import sys
 import time
 
 from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QGuiApplication, QImage, QKeySequence, \
+from PySide6.QtGui import QActionGroup, QColor, QCursor, QGuiApplication, QImage, QKeySequence, \
     QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider, \
-    QToolButton, QToolTip, QVBoxLayout, QWidget
+    QToolButton, QVBoxLayout, QWidget
 
 from . import core
 from .style import ACCENT, HEART, SURFACE, TEXT, TEXT_DIM, icon
@@ -370,7 +370,6 @@ class PlayerWidget(QWidget):
     fullscreen_toggled = Signal()
     title_changed = Signal(str)
     favorites_changed = Signal()
-    ontop_changed = Signal()
 
     def __init__(self, settings: core.Settings, history: core.History, favorites: core.Favorites,
                  video_settings: core.VideoSettings, parent=None):
@@ -441,10 +440,12 @@ class PlayerWidget(QWidget):
             image_display_duration="inf", screenshot_format="png",
             cache="yes", demuxer_max_bytes="200MiB", demuxer_readahead_secs=20, network_timeout=20,
         )
+        if not IS_WIN:
+            opts["vo"] = "gpu,x11"  # 개발용 리눅스: sdl로 빠지면 창 안에 안 들어간다
         self.mpv = mpv.MPV(**opts)
         for name, value in (("drag-and-drop", "replace"), ("input-cursor-passthrough", "no")):
             try:
-                self.mpv[name] = value
+                setattr(self.mpv, name.replace("-", "_"), value)
             except Exception:
                 pass
 
@@ -489,7 +490,7 @@ class PlayerWidget(QWidget):
         if self.mpv is None:
             return default
         try:
-            v = self.mpv[name]
+            v = getattr(self.mpv, name.replace("-", "_"))
             return default if v is None else v
         except Exception:
             return default
@@ -497,7 +498,7 @@ class PlayerWidget(QWidget):
     def _set(self, name, value):
         if self.mpv is not None:
             try:
-                self.mpv[name] = value
+                setattr(self.mpv, name.replace("-", "_"), value)
             except Exception:
                 pass
 
@@ -851,14 +852,17 @@ class PlayerWidget(QWidget):
     def _apply_ontop(self):
         mode = self.settings["ontop"]
         want = mode == "always" or (mode == "playing" and self.current is not None and not self._paused)
-        self.ontop_changed.emit()
         win = self.window()
-        if bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) != want and not self._fullscreen:
-            geo = win.geometry()
-            win.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, want)
-            if win.isVisible() or True:
-                win.setGeometry(geo)
-                win.show()
+        if self._fullscreen or bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) == want:
+            return
+        geo = win.geometry()
+        was_max = win.isMaximized()
+        win.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, want)
+        if was_max:
+            win.showMaximized()
+        else:
+            win.setGeometry(geo)
+            win.show()
 
     # ------------------------------------------------------------ 막대 연결
     def _wire_bar(self):
@@ -937,8 +941,8 @@ class PlayerWidget(QWidget):
         m.addAction("자막 파일 열기…", self._open_sub_file)
         m.addSeparator()
         d = float(self._get("sub-delay", 0.0) or 0.0)
-        m.addAction(f"싱크 -0.5초  (,)", lambda: self.do("sub_delay_minus"))
-        m.addAction(f"싱크 +0.5초  (.)", lambda: self.do("sub_delay_plus"))
+        m.addAction("싱크 -0.5초  (,)", lambda: self.do("sub_delay_minus"))
+        m.addAction("싱크 +0.5초  (.)", lambda: self.do("sub_delay_plus"))
         m.addAction(f"싱크 초기화 (지금 {d:+.1f}초)  (/)", lambda: self.do("sub_delay_reset"))
         m.addSeparator()
         m.addAction("자막 크게  (Alt+↑)", lambda: self.do("sub_bigger"))

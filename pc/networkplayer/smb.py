@@ -89,6 +89,42 @@ if sys.platform == "win32":
     _mpr.WNetCancelConnection2W.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL]
     _mpr.WNetCancelConnection2W.restype = wintypes.DWORD
 
+    class _FILETIME(ctypes.Structure):
+        _fields_ = [("lo", wintypes.DWORD), ("hi", wintypes.DWORD)]
+
+    class _CREDENTIAL(ctypes.Structure):
+        _fields_ = [
+            ("Flags", wintypes.DWORD),
+            ("Type", wintypes.DWORD),
+            ("TargetName", wintypes.LPWSTR),
+            ("Comment", wintypes.LPWSTR),
+            ("LastWritten", _FILETIME),
+            ("CredentialBlobSize", wintypes.DWORD),
+            ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+            ("Persist", wintypes.DWORD),
+            ("AttributeCount", wintypes.DWORD),
+            ("Attributes", ctypes.c_void_p),
+            ("TargetAlias", wintypes.LPWSTR),
+            ("UserName", wintypes.LPWSTR),
+        ]
+
+    _advapi = ctypes.WinDLL("advapi32")
+    _advapi.CredWriteW.argtypes = [ctypes.POINTER(_CREDENTIAL), wintypes.DWORD]
+    _advapi.CredWriteW.restype = wintypes.BOOL
+
+    def save_credential(server: str, user: str, password: str) -> bool:
+        """윈도우 자격 증명 관리자에 저장 (cmdkey /add 와 같음). 재부팅 뒤에도 공유 폴더가 바로 열린다."""
+        blob = password.encode("utf-16-le")
+        buf = (ctypes.c_ubyte * max(1, len(blob))).from_buffer_copy(blob or b"\0")
+        cred = _CREDENTIAL()
+        cred.Type = 2          # CRED_TYPE_DOMAIN_PASSWORD
+        cred.TargetName = server
+        cred.CredentialBlobSize = len(blob)
+        cred.CredentialBlob = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte))
+        cred.Persist = 3       # CRED_PERSIST_ENTERPRISE
+        cred.UserName = user
+        return bool(_advapi.CredWriteW(ctypes.byref(cred), 0))
+
     RESOURCETYPE_DISK = 1
     CONNECT_TEMPORARY = 4
 
@@ -99,9 +135,16 @@ if sys.platform == "win32":
         nr.dwType = RESOURCETYPE_DISK
         nr.lpRemoteName = root
         code = _mpr.WNetAddConnection2W(ctypes.byref(nr), password or None, user or None, CONNECT_TEMPORARY)
-        if code in (0, 85):  # 85 = 이미 연결됨
-            return
-        raise SmbError(error_message(code))
+        if code == 1219:
+            # 같은 PC에 다른 계정으로 붙어 있던 연결을 끊고 한 번만 다시 시도
+            _mpr.WNetCancelConnection2W(root, 0, True)
+            code = _mpr.WNetAddConnection2W(ctypes.byref(nr), password or None, user or None, CONNECT_TEMPORARY)
+        if code not in (0, 85):  # 85 = 이미 연결됨
+            raise SmbError(error_message(code))
+        if user:
+            server = unc_server(root)
+            if server:
+                save_credential(server, user, password)
 
     def disconnect(unc: str) -> None:
         root = unc_share_root(unc) or unc
@@ -132,6 +175,9 @@ if sys.platform == "win32":
             _netapi.NetApiBufferFree(buf)
 
 else:  # 개발용 (리눅스에서 시험할 때)
+    def save_credential(server: str, user: str, password: str) -> bool:
+        return False
+
     def connect(unc: str, user: str = "", password: str = "") -> None:
         return None
 

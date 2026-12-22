@@ -53,7 +53,7 @@ class NetworkDialog(QDialog):
         self.msg.setWordWrap(True)
         self.msg.setStyleSheet(f"color:{TEXT_DIM};")
         hint = QLabel("PC 이름이나 IP만 넣고 '공유 목록'을 누르면 그 PC의 공유 폴더를 보여 줘요.\n"
-                      "아이디/비밀번호는 윈도우가 기억해서, 이 앱에는 저장하지 않아요.")
+                      "아이디/비밀번호는 윈도우 자격 증명 관리자에 저장돼서, 이 앱 파일에는 남지 않아요.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color:{TEXT_DIM}; font-size:9pt;")
         form = QFormLayout()
