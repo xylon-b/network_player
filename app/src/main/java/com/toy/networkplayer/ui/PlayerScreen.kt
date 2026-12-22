@@ -128,11 +128,16 @@ fun PlayerScreen(
     subtitles: List<SmbEntry>,
     onBack: () -> Unit,
 ) {
+    // 영상이 하나도 없는 목록으로 들어오면(랜덤 목록의 영상을 다 지운 뒤 재생 등) 바로 돌아간다.
+    if (videos.isEmpty()) {
+        LaunchedEffect(Unit) { onBack() }
+        return
+    }
     val context = LocalContext.current
     val activity = context as Activity
     val view = LocalView.current
     val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val maxVolume = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
+    val maxVolume = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
     var index by remember { mutableIntStateOf(start.coerceIn(0, videos.lastIndex)) }
     var playing by remember { mutableStateOf(false) }
@@ -192,6 +197,7 @@ fun PlayerScreen(
     // 새 영상이 실제로 그려지기 전까지 화면을 검게 덮어 이전 영상 잔상/깨진 첫 화면을 숨긴다.
     var switching by remember { mutableStateOf(true) }
     val load = remember { PlayerLoad() }
+    val focus = remember { FocusHolder() }
 
     // 화면 꾸미기 설정
     var hiddenItems by remember { mutableStateOf(PlayerPrefs.hiddenItems(prefs)) }
@@ -388,6 +394,12 @@ fun PlayerScreen(
     DisposableEffect(player) {
         player.setEventListener { e ->
             when (e.type) {
+                MediaPlayer.Event.MediaChanged -> {
+                    // 새 영상을 넣었다는 알림. 이 뒤에 오는 알림은 새 영상의 것이라 바로 받기 시작한다.
+                    // (예전엔 재생을 건 뒤에 준비 표시를 켜서, 빨리 열리는 영상의 길이·화면·오류 알림을 놓쳤다:
+                    //  탐색 막대가 안 움직이거나, 오류인데 로딩만 계속 도는 문제)
+                    if (load.mediaGen == load.gen) load.armed = true
+                }
                 MediaPlayer.Event.Playing -> {
                     playing = true
                     buffering = false
@@ -494,7 +506,10 @@ fun PlayerScreen(
         val mode = if (softwareFallback) DECODER_SW else decoder
         val startAt = resumeAt
         // 같은 이름의 자막 파일(영상.smi, 영상.ko.srt 등)을 붙인다.
+        val folder = video.path.substringBeforeLast(server.separator, "")
         val subs = subtitles
+            // 같은 폴더에 있는 자막만(검색·펼쳐 보기에서 다른 폴더의 같은 이름 자막이 붙지 않게).
+            .filter { it.path.substringBeforeLast(server.separator, "") == folder }
             .filter { it.baseName.equals(video.baseName, ignoreCase = true) || it.baseName.startsWith(video.baseName + ".", ignoreCase = true) }
             .map { LocalStreamServer.url(server, it.path) }
         // 1) 이전 영상을 완전히 멈춰 디코더와 화면을 놓아주고
@@ -511,13 +526,15 @@ fun PlayerScreen(
             withContext(engineDispatcher) {
                 if (load.gen != gen || load.released) return@withContext
                 // libVLC의 SMB 모듈 대신, 앱 안의 로컬 HTTP 서버를 거쳐 smbj로 읽는다.
+                load.mediaGen = gen
                 val media = Media(libVlc, url)
                 applyDecoder(media, mode)
                 if (startAt > 0) media.addOption(":start-time=${startAt / 1000}")
                 player.setMedia(media)
                 media.release()
                 subs.forEachIndexed { i, uri -> player.addSlave(IMedia.Slave.Type.Subtitle, uri, i == 0) }
-                player.play()
+                // 불러오는 사이에 홈으로 나갔으면 재생은 걸지 않는다(뒤에서 소리만 나던 문제). 돌아와서 재생을 누르면 된다.
+                if (!load.background) player.play()
             }
             if (load.gen == gen) load.armed = true
         }
@@ -578,6 +595,13 @@ fun PlayerScreen(
             val now = player.time
             val wall = System.currentTimeMillis()
             var stalled = false
+            // 아직 재생 위치를 모르면(-1) 멈춤 판단을 하지 않는다. 시작 직후 멀쩡한 영상을 다시 불러오던 문제.
+            if (now < 0L) {
+                lastTime = -1L
+                stuckSince = wall
+                continue
+            }
+            if (lastTime < 0L) stuckSince = wall
 
             if (now != lastTime) {
                 lastTime = now
@@ -615,11 +639,68 @@ fun PlayerScreen(
         }
     }
 
+    // 소리 차례(오디오 포커스). 음악 앱과 소리가 겹치지 않게 재생할 때 차례를 받고,
+    // 전화가 오거나 다른 앱이 소리를 내면 일시정지한다. 이어폰/블루투스가 빠지면 스피커로 새지 않게 멈춘다.
+    DisposableEffect(Unit) {
+        val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    if (player.isPlaying) player.pause()
+                }
+                else -> Unit
+            }
+        }
+        val focusRequest = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+            )
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+        focus.request = { audio.requestAudioFocus(focusRequest) }
+        val noisy = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: android.content.Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && player.isPlaying) player.pause()
+            }
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            context, noisy,
+            android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose {
+            focus.request = null
+            runCatching { context.unregisterReceiver(noisy) }
+            audio.abandonAudioFocusRequest(focusRequest)
+        }
+    }
+
+    // 재생이 시작될 때마다 소리 차례를 다시 받는다(일시정지 후 다시 재생 포함).
+    LaunchedEffect(playing) {
+        // 통화 중처럼 차례를 못 받으면 소리가 겹치지 않게 멈춰 둔다.
+        if (playing && focus.request?.invoke() == AudioManager.AUDIOFOCUS_REQUEST_FAILED) player.pause()
+    }
+
     // 백그라운드로 가면 일시정지
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && player.isPlaying) player.pause()
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    load.background = true
+                    if (player.isPlaying) player.pause()
+                    // 뒤에 있는 동안 앱이 정리돼도 보던 위치는 남도록 저장해 둔다.
+                    lastSaved.path?.let { WatchHistory.setPosition(server, it, lastSaved.positionMs) }
+                }
+                Lifecycle.Event.ON_START -> {
+                    load.background = false
+                    // 돌아왔을 때 상태바·내비게이션바가 다시 보이는 기기가 있어 다시 숨긴다.
+                    WindowCompat.getInsetsController(activity.window, view).hide(WindowInsetsCompat.Type.systemBars())
+                }
+                else -> Unit
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -661,8 +742,10 @@ fun PlayerScreen(
                 TapZone.LEFT -> skip(-SKIP_MS)
                 TapZone.RIGHT -> skip(SKIP_MS)
                 TapZone.CENTER -> {
+                    // 누르기 전 상태로 문구를 정한다(바뀐 상태가 늦게 반영돼 문구가 반대로 뜨던 문제).
+                    val wasPlaying = player.isPlaying
                     togglePlay()
-                    showHud(if (player.isPlaying) "일시정지" else "재생")
+                    showHud(if (wasPlaying) "일시정지" else "재생")
                 }
             }
         },
@@ -732,6 +815,9 @@ fun PlayerScreen(
                 setWindowBrightness((brightness + delta * 1.3f).coerceIn(0.01f, 1f))
                 showHud("밝기 ${(brightness * 100).roundToInt()}%")
             } else {
+                // 볼륨 버튼으로 바꾼 뒤 밀면 예전 값에서 시작해 소리가 확 튀었다. 실제 볼륨과 다르면 맞춰 놓고 시작한다.
+                val actual = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                if (actual != volume.roundToInt()) volume = actual.toFloat()
                 volume = (volume + delta * maxVolume * 1.3f).coerceIn(0f, maxVolume.toFloat())
                 audio.setStreamVolume(AudioManager.STREAM_MUSIC, volume.roundToInt(), 0)
                 showHud("볼륨 ${(volume / maxVolume * 100).roundToInt()}%")
@@ -908,8 +994,12 @@ fun PlayerScreen(
                     onDrag = { v ->
                         dragging = true
                         dragValue = v
-                        // 끌고 있는 동안에도 영상이 따라오도록 바로 이동시킨다.
-                        if (!switching) player.setTime(v.toLong(), true)
+                        // 끌고 있는 동안에도 영상이 따라오도록 이동시키되, 제스처 탐색처럼 간격을 둬서 연결이 쏟아지지 않게 한다.
+                        val now = System.currentTimeMillis()
+                        if (!switching && now - lastLiveSeek > LIVE_SEEK_INTERVAL_MS) {
+                            lastLiveSeek = now
+                            player.setTime(v.toLong(), true)
+                        }
                         touch()
                     },
                     onDragEnd = {
@@ -1075,10 +1165,18 @@ private class PlayerLoad {
     var armed = false
     var timeSeen = false
     var voutCount = 0
+    /** 마지막으로 setMedia 한 요청 번호. */
+    @Volatile var mediaGen = -1
+    /** 앱이 뒤로 가 있는 동안 true. */
+    @Volatile var background = false
     /** 준비 여부와 상관없이 마지막으로 받은 화면 수. */
     @Volatile var rawVout = 0
     @Volatile var released = false
     var layout: VLCVideoLayout? = null
+}
+
+private class FocusHolder {
+    var request: (() -> Int)? = null
 }
 
 private class SavedPosition {
@@ -1316,6 +1414,7 @@ private fun FloatingControlBar(
                             onDragEnd = { prefs.edit().putFloat("ctrl_x", fx).putFloat("ctrl_y", fy).apply() },
                         ) { change, amount ->
                             change.consume()
+                            if (w <= 0f || h <= 0f) return@detectDragGestures
                             fx = (fx + amount.x / w).coerceIn(0f, 1f)
                             fy = (fy + amount.y / h).coerceIn(0f, 1f)
                             onMoved()

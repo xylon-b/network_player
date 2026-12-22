@@ -16,6 +16,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
@@ -91,6 +92,17 @@ fun GestureLayer(locked: Boolean, callbacks: GestureCallbacks, modifier: Modifie
                     } while (e.changes.any { it.pressed })
                 }
 
+                /**
+                 * 배속·이전/다음처럼 길게 누르기가 이미 동작한 뒤, 손을 뗄 때까지의 움직임을 먼저 가져간다.
+                 * 그러지 않으면 엄지가 조금만 움직여도 탐색이나 밝기/볼륨이 같이 켜졌다.
+                 */
+                suspend fun AwaitPointerEventScope.swallowUntilUp() {
+                    do {
+                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                        e.changes.forEach { if (it.positionChanged()) it.consume() }
+                    } while (e.changes.any { it.pressed })
+                }
+
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     val longMs = viewConfiguration.longPressTimeoutMillis
@@ -110,7 +122,7 @@ fun GestureLayer(locked: Boolean, callbacks: GestureCallbacks, modifier: Modifie
                         }
                         val zone = zoneOf(down.position)
                         cb.onLongPress(zone)
-                        awaitAllUp()
+                        swallowUntilUp()
                         if (zone == TapZone.CENTER) cb.onRelease()
                         return@awaitEachGesture
                     }
@@ -133,9 +145,16 @@ fun GestureLayer(locked: Boolean, callbacks: GestureCallbacks, modifier: Modifie
                         r
                     }
                     if (held) {
+                        // 두 번째 탭 뒤 끌기 시작했으면(탐색·밝기 등) 배속으로 보지 않는다.
+                        val c = currentEvent.changes.firstOrNull { it.id == second.id }
+                        val moved = c == null || c.isConsumed || (c.position - second.position).getDistance() > viewConfiguration.touchSlop
+                        if (moved) {
+                            awaitAllUp()
+                            return@awaitEachGesture
+                        }
                         // 더블탭 후 떼지 않고 누르고 있으면 그동안 배속.
                         cb.onHoldStart()
-                        awaitAllUp()
+                        swallowUntilUp()
                         cb.onRelease()
                     } else if (up2 != null) {
                         cb.onDoubleTap(zoneOf(second.position))

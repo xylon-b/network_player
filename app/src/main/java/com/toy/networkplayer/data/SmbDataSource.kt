@@ -15,7 +15,9 @@ class SmbDataSource(private val file: File, private val size: Long) : MediaDataS
 
     @Synchronized
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
-        if (position >= size) return -1
+        // 0바이트 요청은 "파일 끝"(-1)이 아니라 0을 돌려줘야 한다.
+        if (length == 0) return 0
+        if (position < 0 || position >= size) return -1
         val want = minOf(length.toLong(), size - position).toInt()
         var copied = 0
         while (copied < want) {

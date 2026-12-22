@@ -120,9 +120,18 @@ private sealed interface LocalState {
  * 설정에서 허용하고 돌아오면 바로 다시 확인한다.
  */
 @Composable
-fun StorageAccessGate(content: @Composable () -> Unit) {
+fun StorageAccessGate(onGranted: () -> Unit = {}, content: @Composable () -> Unit) {
     val context = LocalContext.current
     var granted by remember { mutableStateOf(LocalFiles.hasAccess(context)) }
+    // 처음엔 권한이 없어 목록 읽기가 실패해 있으니, 허용하고 돌아오면 다시 읽게 알려 준다.
+    // (예전엔 허용하고 돌아와도 "열 수 없어요" 화면에 그대로 멈춰 있었다.)
+    var wasDenied by remember { mutableStateOf(!granted) }
+    LaunchedEffect(granted) {
+        if (granted && wasDenied) {
+            wasDenied = false
+            onGranted()
+        }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -426,7 +435,7 @@ fun LocalBrowserScreen(
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            StorageAccessGate {
+            StorageAccessGate(onGranted = { reload++ }) {
                 when (val s = state) {
                     LocalState.Loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                     is LocalState.Failed -> Column(
@@ -671,7 +680,7 @@ fun FolderPickerScreen(title: String, start: String, confirmLabel: String, onPic
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            StorageAccessGate {
+            StorageAccessGate(onGranted = { reload++ }) {
                 val list = folders
                 when {
                     error != null -> Text("폴더를 열 수 없어요\n$error", Modifier.align(Alignment.Center).padding(24.dp))

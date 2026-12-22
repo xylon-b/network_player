@@ -25,7 +25,13 @@ object Thumbnails {
     private val cache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
-    private val failed = mutableSetOf<String>()
+    /**
+     * 썸네일을 못 만든 파일과 그 시각. 파일 자체가 깨진 경우는 다시 시도하지 않고(Long.MAX_VALUE),
+     * 와이파이가 잠깐 끊기는 등 연결 문제였으면 잠시 뒤 다시 시도한다.
+     * (예전에는 한 번 실패하면 앱을 다시 켤 때까지 그 칸이 계속 비어 있었다.)
+     */
+    private val failed = mutableMapOf<String, Long>()
+    private const val RETRY_AFTER_MS = 60_000L
     private val gate = Semaphore(4)
     private var dir: File? = null
 
@@ -59,7 +65,13 @@ object Thumbnails {
     suspend fun load(server: ServerConfig, entry: SmbEntry): Bitmap? {
         val k = key(entry)
         cache.get(k)?.let { return it }
-        synchronized(failed) { if (k in failed) return null }
+        synchronized(failed) {
+            val at = failed[k]
+            if (at != null) {
+                if (at == Long.MAX_VALUE || System.currentTimeMillis() - at < RETRY_AFTER_MS) return null
+                failed.remove(k)
+            }
+        }
 
         // 저장해 둔 썸네일이 있으면 SMB를 건드리지 않고 바로 쓴다.
         val file = diskFile(k)
@@ -72,28 +84,33 @@ object Thumbnails {
             }
         }
 
-        val bmp = gate.withPermit {
+        val result = gate.withPermit {
             runCatching {
                 when (entry.kind) {
                     MediaKind.IMAGE -> SmbRepository.loadBitmap(server, entry.path, SIZE)
                     MediaKind.VIDEO -> videoFrame(server, entry)
                     else -> null
                 }
-            }.getOrNull()
+            }
         }
+        // 화면을 벗어나 취소된 것은 실패로 치지 않는다.
+        result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+        val bmp = result.getOrNull()
         if (bmp != null) {
             cache.put(k, bmp)
             if (file != null) {
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        val tmp = File(file.path + ".tmp")
+                        // 같은 썸네일을 둘이 동시에 저장해도 서로의 임시 파일을 덮어쓰지 않게 이름을 다르게 한다.
+                        val tmp = File(file.path + "." + java.util.UUID.randomUUID() + ".tmp")
                         FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-                        tmp.renameTo(file)
+                        if (!tmp.renameTo(file)) tmp.delete()
                     }
                 }
             }
         } else {
-            synchronized(failed) { failed += k }
+            // 연결 문제(예외)면 잠시 뒤 다시, 열었는데 그림이 안 나오면 다시 시도하지 않는다.
+            synchronized(failed) { failed[k] = if (result.isFailure) System.currentTimeMillis() else Long.MAX_VALUE }
         }
         return bmp
     }
@@ -161,11 +178,13 @@ object Thumbnails {
     /** 영상 길이만 빠르게 읽는다(랜덤 정렬의 길이 조건용). 결과는 시청 기록에 남긴다. */
     suspend fun probeDuration(server: ServerConfig, entry: SmbEntry): Long = gate.withPermit {
         withContext(Dispatchers.IO) {
+            // 연결이 끊겨 못 읽은 경우는 기록하지 않는다. 기록하면 "읽을 수 없는 영상"으로 남아
+            // 앱을 다시 켜도 길이순 정렬에서 계속 맨 뒤(길이 모름)로 빠졌다.
             runCatching {
                 withRetriever(server, entry) { retriever ->
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 }
-            }.getOrDefault(0L).also { WatchHistory.setDuration(entry, it) }
+            }.onSuccess { WatchHistory.setDuration(entry, it) }.getOrDefault(0L)
         }
     }
 

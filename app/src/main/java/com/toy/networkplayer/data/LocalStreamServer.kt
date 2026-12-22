@@ -43,7 +43,17 @@ object LocalStreamServer {
         socket = s
         Thread({
             while (!s.isClosed) {
-                val client = try { s.accept() } catch (e: SocketException) { break }
+                val client = try {
+                    s.accept()
+                } catch (e: SocketException) {
+                    break
+                } catch (e: Exception) {
+                    // 다른 오류로 받는 스레드가 죽으면 열린 포트만 남아 재생이 계속 먹통이 된다.
+                    // 소켓을 닫아 두면 다음 재생 때 새로 연다.
+                    Log.w(TAG, "accept failed", e)
+                    runCatching { s.close() }
+                    break
+                }
                 pool.execute { handle(client) }
             }
         }, "local-stream-accept").apply { isDaemon = true }.start()
@@ -79,7 +89,15 @@ object LocalStreamServer {
                 var file = SmbRepository.openRead(server, path)
                 try {
                     val size = file.fileInformation.standardInformation.endOfFile
-                    val range = parseRange(headers["range"], size)
+                    // 파일 끝을 넘는 위치를 달라고 하면 "범위 밖"(416)으로 답한다.
+                    // 전체 파일(200)로 답하면 재생 엔진이 처음부터 다시 받아 끝부분 탐색이 엉뚱하게 튄다.
+                    val rangeHeader = headers["range"]
+                    if (rangeHeader != null && size > 0 && (rangeStart(rangeHeader)?.let { it >= size } == true || isEmptySuffix(rangeHeader))) {
+                        out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        out.flush()
+                        return
+                    }
+                    val range = parseRange(rangeHeader, size)
                     val start = range?.first ?: 0L
                     val end = range?.second ?: (size - 1)
                     val length = (end - start + 1).coerceAtLeast(0)
@@ -131,6 +149,18 @@ object LocalStreamServer {
                 Log.w(TAG, "stream failed", e)
             }
         }
+    }
+
+    /** "bytes=시작-" 의 시작 위치. 끝에서부터 세는 형식이거나 읽을 수 없으면 null. */
+    private fun rangeStart(header: String): Long? {
+        if (!header.startsWith("bytes=")) return null
+        return header.removePrefix("bytes=").substringBefore(',').substringBefore('-').trim().toLongOrNull()
+    }
+
+    /** "bytes=-0"처럼 끝에서 0바이트를 달라는, 줄 수 없는 요청. */
+    private fun isEmptySuffix(header: String): Boolean {
+        val spec = header.removePrefix("bytes=").substringBefore(',').trim()
+        return spec.startsWith("-") && spec.removePrefix("-").trim().toLongOrNull() == 0L
     }
 
     private fun parseRange(header: String?, size: Long): Pair<Long, Long>? {
