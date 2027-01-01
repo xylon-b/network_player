@@ -77,27 +77,15 @@ fun FavoritesScreen(
 
     // PC에서 다시 인코딩하고 이름을 바꾼 파일을 찾아 좋아요를 옮긴다(화면을 열 때 한 번, 뒤에서).
     val scope = rememberCoroutineScope()
+    val movedTo = remember { mutableMapOf<String, SmbEntry>() }
     var repairing by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     LaunchedEffect(Unit) {
         repairing = scope.launch {
             val fixed = com.toy.networkplayer.data.FavoriteRepair.repair(all)
+            fixed.forEach { (old, found) -> movedTo[old.path] = found }
             if (fixed.isNotEmpty()) {
                 android.widget.Toast.makeText(context, "바뀐 파일 ${fixed.size}개를 찾아 좋아요를 옮겼어요", android.widget.Toast.LENGTH_SHORT).show()
             }
-        }
-    }
-
-    fun open(server: ServerConfig, e0: SmbEntry) {
-        scope.launch {
-            // 고치는 중이면 끝날 때까지 기다렸다가, 고쳐진 목록으로 연다.
-            if (e0.kind == MediaKind.VIDEO || e0.kind == MediaKind.IMAGE) repairing?.join()
-            val fresh = Favorites.all()
-                .mapNotNull { f -> byId[f.serverId]?.let { s -> s.copy(share = f.share) to f.entry } }
-                .filter { (s, x) -> !com.toy.networkplayer.data.HiddenFolders.isHidden(s, x) }
-            val e = fresh.firstOrNull { (s, x) -> s.id == server.id && s.share == server.share && x.path == e0.path }?.second
-                ?: fresh.firstOrNull { (s, x) -> s.id == server.id && x.name.equals(e0.name, true) }?.second
-                ?: e0
-            openNow(server, e, fresh)
         }
     }
 
@@ -110,6 +98,22 @@ fun FavoritesScreen(
             MediaKind.IMAGE -> onOpenImage(server, same, same.indexOf(e).coerceAtLeast(0))
             MediaKind.FOLDER -> onOpenFolder(server, e)
             else -> Unit
+        }
+    }
+
+    fun open(server: ServerConfig, e0: SmbEntry) {
+        scope.launch {
+            // 고치는 중이면 끝날 때까지 기다렸다가, 고쳐진 목록으로 연다.
+            if (e0.kind == MediaKind.VIDEO || e0.kind == MediaKind.IMAGE) repairing?.join()
+            val fresh = Favorites.all()
+                .mapNotNull { f -> byId[f.serverId]?.let { s -> s.copy(share = f.share) to f.entry } }
+                .filter { (s, x) -> !com.toy.networkplayer.data.HiddenFolders.isHidden(s, x) }
+            val target = movedTo[e0.path] ?: e0
+            val e = fresh.firstOrNull { (s, x) -> s.id == server.id && s.share == server.share && x.path == target.path }?.second
+                ?: fresh.firstOrNull { (s, x) -> s.id == server.id && s.share == server.share && x.path == e0.path }?.second
+                ?: fresh.firstOrNull { (s, x) -> s.id == server.id && x.name.equals(e0.name, true) }?.second
+                ?: e0
+            openNow(server, e, fresh)
         }
     }
 
