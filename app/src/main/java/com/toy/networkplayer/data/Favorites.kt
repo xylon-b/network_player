@@ -99,6 +99,16 @@ object Favorites {
         save()
     }
 
+    /** 다시 인코딩해 이름·크기가 바뀐 파일로 좋아요를 옮긴다. 새 파일에 이미 좋아요가 있으면 옛 것만 뺀다. */
+    fun relinked(server: ServerConfig, old: SmbEntry, found: SmbEntry) {
+        val fav = items.remove(key(old)) ?: return
+        val k = key(found)
+        if (!items.containsKey(k)) {
+            items[k] = fav.copy(name = found.name, path = found.path, size = found.size, serverId = server.id, share = server.share)
+        }
+        save()
+    }
+
     /** 지운 파일/폴더의 좋아요를 뺀다. 폴더면 안에 든 것들도. */
     fun deleted(server: ServerConfig, entry: SmbEntry) {
         val prefix = entry.path.lowercase() + server.separator

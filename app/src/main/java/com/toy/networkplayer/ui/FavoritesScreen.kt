@@ -1,5 +1,13 @@
 package com.toy.networkplayer.ui
 
+import kotlinx.coroutines.launch
+
+import androidx.compose.runtime.mutableStateOf
+
+import androidx.compose.runtime.LaunchedEffect
+
+import androidx.compose.runtime.rememberCoroutineScope
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,12 +75,39 @@ fun FavoritesScreen(
         }
     }
 
-    fun open(server: ServerConfig, e: SmbEntry) {
+    // PC에서 다시 인코딩하고 이름을 바꾼 파일을 찾아 좋아요를 옮긴다(화면을 열 때 한 번, 뒤에서).
+    val scope = rememberCoroutineScope()
+    var repairing by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    LaunchedEffect(Unit) {
+        repairing = scope.launch {
+            val fixed = com.toy.networkplayer.data.FavoriteRepair.repair(all)
+            if (fixed.isNotEmpty()) {
+                android.widget.Toast.makeText(context, "바뀐 파일 ${fixed.size}개를 찾아 좋아요를 옮겼어요", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun open(server: ServerConfig, e0: SmbEntry) {
+        scope.launch {
+            // 고치는 중이면 끝날 때까지 기다렸다가, 고쳐진 목록으로 연다.
+            if (e0.kind == MediaKind.VIDEO || e0.kind == MediaKind.IMAGE) repairing?.join()
+            val fresh = Favorites.all()
+                .mapNotNull { f -> byId[f.serverId]?.let { s -> s.copy(share = f.share) to f.entry } }
+                .filter { (s, x) -> !com.toy.networkplayer.data.HiddenFolders.isHidden(s, x) }
+            val e = fresh.firstOrNull { (s, x) -> s.id == server.id && s.share == server.share && x.path == e0.path }?.second
+                ?: fresh.firstOrNull { (s, x) -> s.id == server.id && x.name.equals(e0.name, true) }?.second
+                ?: e0
+            openNow(server, e, fresh)
+        }
+    }
+
+    fun openNow(server: ServerConfig, e: SmbEntry, list: List<Pair<ServerConfig, SmbEntry>>) {
         // 같은 공유폴더에 있는 즐겨찾기끼리 이어서 넘겨 볼 수 있게 묶는다.
-        val same = all.filter { (s, x) -> s.id == server.id && s.share == server.share && x.kind == e.kind }.map { it.second }
+        val same = list.filter { (s, x) -> s.id == server.id && s.share == server.share && x.kind == e.kind }.map { it.second }
+            .ifEmpty { listOf(e) }
         when (e.kind) {
-            MediaKind.VIDEO -> onOpenVideo(server, same, same.indexOf(e))
-            MediaKind.IMAGE -> onOpenImage(server, same, same.indexOf(e))
+            MediaKind.VIDEO -> onOpenVideo(server, same, same.indexOf(e).coerceAtLeast(0))
+            MediaKind.IMAGE -> onOpenImage(server, same, same.indexOf(e).coerceAtLeast(0))
             MediaKind.FOLDER -> onOpenFolder(server, e)
             else -> Unit
         }
