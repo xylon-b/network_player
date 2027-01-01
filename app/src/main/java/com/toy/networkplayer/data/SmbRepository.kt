@@ -47,8 +47,20 @@ object SmbRepository {
      * 수십 번 쌓여 윈도우가 계정을 잠근다(STATUS_ACCOUNT_LOCKED_OUT). 실패 직후 잠시는 다시 로그인하지 않고
      * 같은 오류를 돌려준다.
      */
-    private var authFailure: Triple<ServerConfig, Long, Exception>? = null
-    private const val AUTH_RETRY_MS = 30_000L
+    /**
+     * 아이디/비밀번호가 거절된 PC+계정. 윈도우는 몇 번 틀리면 계정을 잠그므로(기본 10번),
+     * 한 번 거절되면 그 계정으로는 자동으로 다시 로그인하지 않는다(썸네일, 목록, 좋아요 정리 등).
+     * 서버 설정에서 비밀번호를 바꾸면 다른 키가 되어 바로 풀리고, '다시 시도'/'연결 테스트'는 한 번 허용한다.
+     * 예전엔 하나만 기억해서, 다른 서버에 로그인이 성공하면 기록이 지워져 틀린 서버로 계속 시도했다.
+     */
+    private val authFailures = mutableMapOf<ServerConfig, Pair<Long, Exception>>()
+    private const val AUTH_BLOCK_MS = 15 * 60_000L
+
+    /** 사용자가 직접 '다시 시도'나 '연결 테스트'를 눌렀을 때 한 번 더 로그인해 보게 한다. */
+    @Synchronized
+    fun allowRetry(server: ServerConfig) {
+        authFailures.remove(sessionKey(server))
+    }
 
     /** 공유 이름과 상관없이 같은 PC/계정이면 연결을 재사용한다. */
     private fun sessionKey(server: ServerConfig) = server.copy(id = "", name = "", share = "")
@@ -59,8 +71,8 @@ object SmbRepository {
             if (it.key == sessionKey(server) && it.connection.isConnected) return it.session
         }
         disconnectLocked()
-        authFailure?.let { (key, at, error) ->
-            if (key == sessionKey(server) && System.currentTimeMillis() - at < AUTH_RETRY_MS) throw error
+        authFailures[sessionKey(server)]?.let { (at, error) ->
+            if (System.currentTimeMillis() - at < AUTH_BLOCK_MS) throw error
         }
         // 사용자 이름을 비워두면 nPlayer처럼 손님(Guest) 로그인 → 익명 로그인 순서로 시도한다.
         // 윈도우는 Guest 계정이 꺼져 있는 경우가 많아서, Guest 하나만 시도하면 바로 실패했다.
@@ -75,7 +87,7 @@ object SmbRepository {
             try {
                 val session = connection.authenticate(auth)
                 live = Live(sessionKey(server), connection, session)
-                authFailure = null
+                authFailures.remove(sessionKey(server))
                 return session
             } catch (e: Exception) {
                 runCatching { connection.close(true) }
@@ -84,7 +96,7 @@ object SmbRepository {
         }
         // 정말로 아이디/비밀번호가 틀린 경우만 잠시 재시도를 막는다(계정 잠김 방지).
         // 와이파이가 잠깐 끊겨 실패한 것까지 막으면 30초 동안 모든 게 "연결 실패"가 된다.
-        if (lastError!!.isAuthRejected()) authFailure = Triple(sessionKey(server), System.currentTimeMillis(), lastError)
+        if (lastError!!.isAuthRejected()) authFailures[sessionKey(server)] = System.currentTimeMillis() to lastError
         throw lastError
     }
 
@@ -114,6 +126,7 @@ object SmbRepository {
 
     /** 연결 확인용. 실패하면 예외를 던진다. */
     suspend fun test(server: ServerConfig) = withContext(Dispatchers.IO) {
+        allowRetry(server)
         retryOnDrop { if (server.share.isBlank()) listSharesBlocking(server) else share(server).list("") }
         Unit
     }

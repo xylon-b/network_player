@@ -548,7 +548,7 @@ fun BrowserScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text("폴더를 열 수 없어요\n${s.message}")
-                    Button(onClick = { reload++ }) { Text("다시 시도") }
+                    Button(onClick = { SmbRepository.allowRetry(server); reload++ }) { Text("다시 시도") }
                 }
                 is LoadState.Loaded -> {
                     if (s.entries.isEmpty()) {
