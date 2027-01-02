@@ -251,6 +251,32 @@ object SmbRepository {
         }
     }
 
+    /** 작은 파일을 통째로 읽는다. 없으면 null. 블로킹 함수. */
+    fun readSmallFile(server: ServerConfig, path: String): ByteArray? = retryOnDrop {
+        val sh = share(server)
+        if (!sh.fileExists(path)) return@retryOnDrop null
+        sh.openFile(
+            path,
+            EnumSet.of(AccessMask.GENERIC_READ),
+            null,
+            SMB2ShareAccess.ALL,
+            SMB2CreateDisposition.FILE_OPEN,
+            null,
+        ).use { file -> file.inputStream.use { it.readBytes() } }
+    }
+
+    /** 작은 파일을 통째로 쓴다(있으면 덮어쓴다). [hidden]이면 윈도우 탐색기에서 숨김 파일로 만든다. 블로킹 함수. */
+    fun writeSmallFile(server: ServerConfig, path: String, bytes: ByteArray, hidden: Boolean = false) = retryOnDrop {
+        share(server).openFile(
+            path,
+            EnumSet.of(AccessMask.GENERIC_WRITE),
+            if (hidden) EnumSet.of(FileAttributes.FILE_ATTRIBUTE_HIDDEN) else EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+            SMB2ShareAccess.ALL,
+            SMB2CreateDisposition.FILE_OVERWRITE_IF,
+            null,
+        ).use { file -> file.outputStream.use { it.write(bytes) } }
+    }
+
     /** 사진을 화면 크기에 맞게 줄여서 읽는다. */
     suspend fun loadBitmap(server: ServerConfig, path: String, maxSide: Int = 2560): Bitmap? {
         val bytes = readBytes(server, path)

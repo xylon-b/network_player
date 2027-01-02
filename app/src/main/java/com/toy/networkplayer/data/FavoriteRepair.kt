@@ -51,6 +51,12 @@ object FavoriteRepair {
                 val server = group.first().first
                 val siblings = listFolder(server, parentOf(server, group.first().second.path)) ?: return@forEach
                 for ((_, old) in group) {
+                    // 이름은 그대로인데 크기가 다르면(다시 인코딩했거나 PC에서 받은 좋아요) 크기만 고친다. 썸네일이 크기로 찾기 때문.
+                    val same = siblings.firstOrNull { !it.isDirectory && it.name.equals(old.name, true) }
+                    if (same != null) {
+                        if (same.size != old.size) withContext(Dispatchers.Main) { Favorites.relinked(server, old, same) }
+                        continue
+                    }
                     val found = pick(old, siblings) ?: continue
                     relink(server, old, found)
                     result[old] = found
@@ -59,7 +65,7 @@ object FavoriteRepair {
         result
     }
 
-    private fun relink(server: ServerConfig, old: SmbEntry, found: SmbEntry) {
+    private suspend fun relink(server: ServerConfig, old: SmbEntry, found: SmbEntry) = withContext(Dispatchers.Main) {
         Favorites.relinked(server, old, found)
         WatchHistory.renamed(server, old, found.path)
         VideoSettings.renamed(old, found.name)

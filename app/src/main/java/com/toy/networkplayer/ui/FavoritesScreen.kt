@@ -81,7 +81,15 @@ fun FavoritesScreen(
     var repairing by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     LaunchedEffect(Unit) {
         repairing = scope.launch {
-            val fixed = com.toy.networkplayer.data.FavoriteRepair.repair(all)
+            // PC 공유폴더의 좋아요 파일과 먼저 합친다(다른 기기나 PC 앱에서 누른 좋아요).
+            val shares = (Favorites.all().mapNotNull { f -> byId[f.serverId]?.copy(share = f.share) } +
+                servers.filter { it.share.isNotBlank() })
+                .filter { !it.isLocal && it.share.isNotBlank() }
+                .distinctBy { it.id + "|" + it.share.lowercase() }
+            for (s in shares) runCatching { com.toy.networkplayer.data.SharedLikes.sync(s, force = false) }
+            val current = Favorites.all()
+                .mapNotNull { f -> byId[f.serverId]?.let { s -> s.copy(share = f.share) to f.entry } }
+            val fixed = com.toy.networkplayer.data.FavoriteRepair.repair(current)
             fixed.forEach { (old, found) -> movedTo[old.path] = found }
             if (fixed.isNotEmpty()) {
                 android.widget.Toast.makeText(context, "바뀐 파일 ${fixed.size}개를 찾아 좋아요를 옮겼어요", android.widget.Toast.LENGTH_SHORT).show()

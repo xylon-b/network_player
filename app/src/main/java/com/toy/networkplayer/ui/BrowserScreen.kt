@@ -235,6 +235,8 @@ fun BrowserScreen(
     var actionTarget by remember { mutableStateOf<SmbEntry?>(null) }
     var hideTarget by remember { mutableStateOf<SmbEntry?>(null) }
     val tv = isTv()
+    // PC 공유폴더의 좋아요 파일과 맞춘다(1분에 한 번까지).
+    LaunchedEffect(server.id, server.share) { com.toy.networkplayer.data.SharedLikes.syncSoon(server) }
     val shareList = server.share.isBlank()
     var renameTarget by remember { mutableStateOf<SmbEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<SmbEntry?>(null) }
