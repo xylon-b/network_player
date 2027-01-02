@@ -1,5 +1,11 @@
 package com.toy.networkplayer.ui
 
+import androidx.compose.runtime.mutableStateOf
+
+import androidx.compose.runtime.setValue
+
+import androidx.compose.runtime.getValue
+
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,13 +43,28 @@ fun ReencodeDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val list = PlaybackIssues.flagged()
+    var detail by remember { mutableStateOf<com.toy.networkplayer.data.PlaybackIssue?>(null) }
+    detail?.let { d ->
+        AlertDialog(
+            onDismissRequest = { detail = null },
+            title = { Text("진단: ${d.name}", maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(d.diagnosis.ifBlank { "진단 기록이 없어요(이전 버전에서 생긴 기록)." }, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { detail = null }) { Text("닫기") } },
+        )
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("다시 인코딩할 영상 ${list.size}개") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
                 Text(
-                    "재생 중 화면이 안 나오거나 멈춰서 ${PlaybackIssues.THRESHOLD}번 이상 다시 불러왔거나, 재생하지 못한 영상이에요. " +
+                    "재생 중 화면이 안 나오거나 멈춰서 ${PlaybackIssues.THRESHOLD}번 이상 다시 불러왔거나, 재생하지 못했거나, 재생 화면의 벌레 버튼으로 직접 기록한 영상이에요. " +
                         "'PC용 파일 저장'을 누르면 저장 위치에 목록(.txt)과 변환 배치 파일(.bat)을 만들어요. " +
                         "배치 파일을 PC로 옮겨 실행하면 원본 옆에 _fixed.mp4 를 만들어요(ffmpeg 필요, 원본은 그대로).",
                     style = MaterialTheme.typography.bodySmall,
@@ -59,14 +80,20 @@ fun ReencodeDialog(onDismiss: () -> Unit) {
                             Text(issue.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 buildString {
-                                    append("다시 불러옴 ${issue.count}번")
+                                    if (issue.manual && issue.count == 0 && issue.failures == 0) append("직접 기록") else append("다시 불러옴 ${issue.count}번")
                                     if (issue.failures > 0) append(" · 재생 실패 ${issue.failures}번")
                                     if (issue.info.isNotBlank()) append(" · ${issue.info}")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (issue.verdict.isNotBlank()) {
+                                Text(issue.verdict, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                            }
                             Text(issue.location, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (issue.diagnosis.isNotBlank()) {
+                                TextButton(onClick = { detail = issue }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("진단 자세히") }
+                            }
                         }
                         IconButton(onClick = { PlaybackIssues.remove(issue) }) { Icon(Icons.Default.Close, "목록에서 빼기") }
                     }

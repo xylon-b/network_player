@@ -23,6 +23,12 @@ data class PlaybackIssue(
     val lastAt: Long,
     /** 알아낸 영상 정보(코덱, 해상도). 모르면 빈 문자열. */
     val info: String,
+    /** 마지막 진단의 판단 한 줄. */
+    val verdict: String = "",
+    /** 마지막 진단 전체(형식, 하드웨어 지원, 엔진 통계와 기록). */
+    val diagnosis: String = "",
+    /** 사용자가 재생 화면에서 직접 '문제 기록'을 남겼는지. */
+    val manual: Boolean = false,
 )
 
 /**
@@ -55,6 +61,9 @@ object PlaybackIssues {
                     failures = o.optInt("fail"),
                     lastAt = o.optLong("at"),
                     info = o.optString("info"),
+                    verdict = o.optString("verdict"),
+                    diagnosis = o.optString("diag"),
+                    manual = o.optBoolean("manual"),
                 )
                 items[key(it.name, it.size)] = it
             }
@@ -68,24 +77,28 @@ object PlaybackIssues {
         else "\\\\" + server.host + "\\" + server.share + (if (entry.path.isEmpty()) "" else "\\" + entry.path)
 
     /** 다시 불러왔을 때(failed=false) 또는 끝내 재생하지 못했을 때(failed=true) 부른다. */
-    fun record(server: ServerConfig, entry: SmbEntry, info: String, failed: Boolean = false) {
+    fun record(server: ServerConfig, entry: SmbEntry, info: String, failed: Boolean = false, report: PlaybackDiagnosis.Report? = null, counts: Boolean = true) {
         val k = key(entry.name, entry.size)
         val old = items[k]
         items[k] = PlaybackIssue(
             name = entry.name,
             location = location(server, entry),
             size = entry.size,
-            count = (old?.count ?: 0) + if (failed) 0 else 1,
+            // 직접 남긴 진단은 횟수에 넣지 않되, 목록에는 보이게 한다.
+            count = (old?.count ?: 0) + if (failed || !counts) 0 else 1,
             failures = (old?.failures ?: 0) + if (failed) 1 else 0,
             lastAt = System.currentTimeMillis(),
             info = info.ifBlank { old?.info.orEmpty() },
+            verdict = report?.verdict ?: old?.verdict.orEmpty(),
+            diagnosis = report?.text ?: old?.diagnosis.orEmpty(),
+            manual = (old?.manual ?: false) || !counts,
         )
         save()
     }
 
     /** 다시 인코딩하는 게 좋은 영상들. 문제가 많았던 것부터. */
     fun flagged(): List<PlaybackIssue> =
-        items.values.filter { it.count >= THRESHOLD || it.failures > 0 }
+        items.values.filter { it.count >= THRESHOLD || it.failures > 0 || it.manual }
             .sortedWith(compareByDescending<PlaybackIssue> { it.failures }.thenByDescending { it.count }.thenByDescending { it.lastAt })
 
     fun remove(issue: PlaybackIssue) {
@@ -119,6 +132,11 @@ object PlaybackIssues {
                 if (it.failures > 0) append(" · 재생 실패 ${it.failures}번")
                 append(" · 마지막 ${dateFmt.format(Date(it.lastAt))}\r\n")
                 if (it.info.isNotBlank()) append("   영상 정보: ${it.info}\r\n")
+                if (it.verdict.isNotBlank()) append("   판단: ${it.verdict}\r\n")
+                if (it.diagnosis.isNotBlank()) {
+                    append("   --- 진단 ---\r\n")
+                    it.diagnosis.lines().filter { l -> l.isNotBlank() }.forEach { l -> append("   ").append(l).append("\r\n") }
+                }
                 append("\r\n")
             }
         })
@@ -154,7 +172,8 @@ object PlaybackIssues {
                 snapshot.forEach {
                     arr.put(
                         JSONObject().put("name", it.name).put("loc", it.location).put("size", it.size)
-                            .put("count", it.count).put("fail", it.failures).put("at", it.lastAt).put("info", it.info),
+                            .put("count", it.count).put("fail", it.failures).put("at", it.lastAt).put("info", it.info)
+                            .put("verdict", it.verdict).put("diag", it.diagnosis).put("manual", it.manual),
                     )
                 }
                 val tmp = File(f.parentFile, "playback_issues.json.tmp")

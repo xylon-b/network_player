@@ -2,6 +2,7 @@ package com.toy.networkplayer.ui
 
 import com.toy.networkplayer.data.VideoSetting
 import com.toy.networkplayer.data.VideoSettings
+import com.toy.networkplayer.data.PlaybackDiagnosis
 import com.toy.networkplayer.data.PlaybackIssues
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Favorite
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -329,6 +331,15 @@ fun PlayerScreen(
         showHud(if (delta > 0) "+${delta / 1000}초" else "${delta / 1000}초")
     }
 
+    /** 재생 문제를 진단해서 '다시 인코딩할 영상' 기록에 남긴다. */
+    fun diagnose(event: String, failed: Boolean = false, counts: Boolean = true) {
+        val entry = videos[index]
+        val report = runCatching {
+            PlaybackDiagnosis.capture(server, entry, player, event, DECODERS[decoder], softwareFallback)
+        }.getOrNull()
+        PlaybackIssues.record(server, entry, videoInfo(player), failed = failed, report = report, counts = counts)
+    }
+
     fun togglePlay() {
         if (player.isPlaying) player.pause() else player.play()
     }
@@ -443,6 +454,7 @@ fun PlayerScreen(
                         error = "재생할 수 없는 파일이거나 연결이 끊겼어요"
                         buffering = false
                         switching = false
+                        diagnose("재생 오류(엔진이 파일을 열지 못함)", failed = true)
                     }
                 }
                 else -> Unit
@@ -556,11 +568,11 @@ fun PlayerScreen(
                             recoveries++
                             if (recoveries >= 2 && decoder != DECODER_SW) softwareFallback = true
                             showHud("화면이 안 나와서 다시 불러왔어요")
-                            PlaybackIssues.record(server, videos[index], videoInfo(player))
+                            diagnose("화면이 안 나옴 → 다시 불러옴")
                             reload(player.time)
                         } else {
                             error = "영상 화면을 띄우지 못했어요. 옵션에서 디코더를 바꿔 보세요"
-                            PlaybackIssues.record(server, videos[index], videoInfo(player), failed = true)
+                            diagnose("화면을 끝내 못 띄움", failed = true)
                         }
                         break
                     }
@@ -608,7 +620,7 @@ fun PlayerScreen(
                 // 두 번째로 굳으면 이 영상은 소프트웨어로 돌린다.
                 if (recoveries >= 2 && decoder != DECODER_SW) softwareFallback = true
                 showHud("화면이 멈춰서 다시 불러왔어요")
-                PlaybackIssues.record(server, videos[index], videoInfo(player))
+                diagnose("화면이 멈춤 → 다시 불러옴")
                 reload(now)
                 break
             }
@@ -891,6 +903,11 @@ fun PlayerScreen(
                     liked = liked,
                     onLike = { like() },
                     onRotate = { cycleOrientation() },
+                    onReport = {
+                        diagnose("직접 기록(재생이 이상함)", counts = false)
+                        showHud("진단을 남겼어요 · 설정 > 다시 인코딩할 영상")
+                        touch()
+                    },
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
                 BottomBar(
@@ -1157,6 +1174,7 @@ private fun TopBar(
     liked: Boolean,
     onLike: () -> Unit,
     onRotate: () -> Unit,
+    onReport: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -1176,6 +1194,7 @@ private fun TopBar(
                 tint = if (liked) HEART else Color.White,
             )
         }
+        IconButton(onClick = onReport) { Icon(Icons.Default.BugReport, "재생 문제 기록", tint = Color.White) }
         IconButton(onClick = onRotate) { Icon(Icons.Default.ScreenRotation, "화면 방향", tint = Color.White) }
     }
 }
