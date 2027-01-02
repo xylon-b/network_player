@@ -159,11 +159,87 @@ class MainWindow(QMainWindow):
         m = QMenu(self)
         m.addAction("파일 열기…\tCtrl+O", self.open_file_dialog)
         m.addAction("공유 폴더 추가…", self.add_network)
+        m.addAction("좋아요 목록 가져오기…", self.import_likes)
+        m.addAction("좋아요 지금 맞추기 (폰·TV)", lambda: (self.shared.sync_all(force=True),
+                                                  self.browser.navigate("::favorites")))
         m.addSeparator()
         m.addAction("설정…", self.show_settings)
         m.addAction("단축키\tF1", lambda: ShortcutsDialog(self).exec())
         btn = self.browser.btn_settings
         m.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
+
+    def import_likes(self):
+        """휴대폰 앱의 '목록 내보내기'로 만든 좋아요목록.txt 를 읽어 좋아요를 붙인다."""
+        import threading
+
+        from PySide6.QtCore import QObject, Qt, Signal
+        from PySide6.QtWidgets import QMessageBox, QProgressDialog
+
+        from . import likesimport
+
+        start = self.browser.location if not self.browser.location.startswith("::") else os.path.expanduser("~")
+        f, _ = QFileDialog.getOpenFileName(self, "좋아요 목록 파일 고르기 (좋아요목록.txt)", start,
+                                           "좋아요 목록 (*.txt);;모든 파일 (*)")
+        if not f:
+            return
+        try:
+            with open(f, encoding="utf-8-sig") as fh:
+                items = likesimport.parse_list(fh.read())
+        except (OSError, UnicodeDecodeError) as ex:
+            QMessageBox.warning(self, "좋아요 목록 가져오기", f"파일을 읽지 못했어요: {ex}")
+            return
+        if not items:
+            QMessageBox.information(self, "좋아요 목록 가져오기", "목록에 좋아요가 없어요.")
+            return
+        txt_dir = os.path.dirname(os.path.abspath(f))
+        root = QFileDialog.getExistingDirectory(
+            self, "어느 폴더 안에서 찾을까요? (보통 영상이 있는 공유폴더 맨 위)", txt_dir)
+        root = os.path.normpath(root) if root else txt_dir
+
+        class Bridge(QObject):
+            progress = Signal(str)
+            done = Signal(object)
+        bridge = Bridge(self)
+        dlg = QProgressDialog("찾는 중…", "그만", 0, 0, self)
+        dlg.setWindowTitle("좋아요 목록 가져오기")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setMinimumWidth(420)
+        stop = threading.Event()
+        dlg.canceled.connect(stop.set)
+        bridge.progress.connect(dlg.setLabelText)
+
+        def known_duration(path):
+            try:
+                st = os.stat(path)
+            except OSError:
+                return 0.0
+            return self.thumbs.duration(path, st.st_size, st.st_mtime) or self.history.get(path).duration
+
+        def work():
+            probe = likesimport.DurationProbe(known_duration)
+            try:
+                res = likesimport.run_import(items, self.favorites, root, [txt_dir], probe, stop, bridge.progress.emit)
+            finally:
+                probe.close()
+            bridge.done.emit(res)
+
+        def finished(res):
+            dlg.reset()
+            dlg.hide()
+            msg = QMessageBox(self)
+            msg.setWindowTitle("좋아요 목록 가져오기")
+            msg.setText(f"좋아요 {len(res.added)}개를 붙였어요.\n"
+                        f"이미 좋아요였던 것 {len(res.already)}개, 못 찾은 것 {len(res.missing)}개."
+                        + ("\n\n(그만을 눌러서 중간에 멈췄어요.)" if stop.is_set() else ""))
+            if res.missing:
+                msg.setDetailedText("못 찾은 항목:\n" + "\n".join(res.missing))
+            msg.exec()
+            self.show_browser()
+            self.browser.navigate("::favorites")
+        bridge.done.connect(finished)
+        threading.Thread(target=work, daemon=True).start()
+        dlg.show()
 
     def show_settings(self):
         dlg = SettingsDialog(self.settings, self)

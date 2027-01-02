@@ -245,6 +245,7 @@ DEFAULT_SETTINGS = {
     "ontop": "never",          # never / playing / always
     "screenshot_dir": "",
     "places": [],              # [{"name":..., "path":...}] 사이드바에 고정한 폴더
+    "likes_roots": [],         # 좋아요 파일이 있는 로컬/드라이브 폴더 (이 PC가 공유하는 폴더 등)
     "last_folder": "",
     "geometry": "",
     "image_seconds": 0,        # 사진 슬라이드쇼 간격(0이면 끔)

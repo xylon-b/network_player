@@ -87,6 +87,8 @@ def stat_paths(paths: list[str], stop: threading.Event) -> list[core.Entry]:
         if stop.is_set():
             break
         try:
+            if not os.path.exists(p):
+                p = _same_stem(p) or p  # 다시 인코딩해서 확장자가 바뀐 파일 (영상.mkv → 영상.mp4)
             st = os.stat(p)
             isdir = os.path.isdir(p)
             out.append(core.Entry(p, os.path.basename(p.rstrip("\\/")) or p, core.FOLDER if isdir else core.kind_of(p),
@@ -94,6 +96,18 @@ def stat_paths(paths: list[str], stop: threading.Event) -> list[core.Entry]:
         except OSError:
             continue
     return out
+
+
+def _same_stem(path: str) -> str | None:
+    folder, name = os.path.split(path)
+    stem = name.rsplit(".", 1)[0].lower()
+    try:
+        for n in os.listdir(folder):
+            if n.rsplit(".", 1)[0].lower() == stem and core.is_playable(n):
+                return os.path.join(folder, n)
+    except OSError:
+        pass
+    return None
 
 
 # ---------------------------------------------------------------- 목록 모델/그리기
@@ -587,7 +601,7 @@ class BrowserWidget(QWidget):
         elif loc == SEARCH:
             self._on_loaded(self.loader.token, self._search_results, "")
         else:
-            if self.shared is not None and loc.startswith("\\\\"):
+            if self.shared is not None:
                 self.shared.sync_soon(loc)
             self.loader.load(lambda stop: core.list_folder(loc))
 

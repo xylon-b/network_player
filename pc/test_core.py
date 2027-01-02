@@ -149,6 +149,60 @@ def test_shared_file_sync():
             sharedlikes.unc_share_root = orig
 
 
+def test_local_share_root():
+    """이 PC가 공유하는 폴더를 로컬 경로(D:\\영상)로 볼 때도 좋아요 파일을 찾는다."""
+    from networkplayer import sharedlikes
+    import json
+    with tempfile.TemporaryDirectory() as root:
+        deep = os.path.join(root, "드라마", "시즌1")
+        os.makedirs(deep)
+        open(os.path.join(deep, "1화.mp4"), "w").close()
+        assert sharedlikes.find_root(deep) is None
+        with open(os.path.join(root, core.SHARED_LIKES_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"likes": [{"path": "드라마\\시즌1\\1화.mkv", "dir": False, "added": 5}], "removed": []}, fh)
+        assert sharedlikes.find_root(os.path.join(deep, "1화.mp4")) == os.path.abspath(root)
+        f = core.Favorites(os.path.join(tempfile.gettempdir(), f"np_fav_{os.getpid()}.json"))
+        try:
+            assert sharedlikes.sync_share(f, root) is True
+            assert f.contains(os.path.join(deep, "1화.mp4"))
+            from networkplayer.browser import stat_paths
+            import threading
+            got = stat_paths(f.paths(), threading.Event())
+            assert [e.name for e in got] == ["1화.mp4"], got  # .mkv 로 적혀 있어도 .mp4 를 찾는다
+        finally:
+            os.remove(f.path)
+
+
+def test_likes_list_import():
+    from networkplayer import likesimport as li
+    text = ("\ufeff# networkplayer-likes-list 1\n# 공유폴더: \\\\1.2.3.4\\영상\n"
+            "\\\\1.2.3.4\\영상\t드라마\\1화.mkv\t1화.mkv\t1500\t0\n"
+            "\\\\1.2.3.4\\영상\t영화\\옮긴영상.mp4\t옮긴영상.mp4\t600\t0\n"
+            "\\\\1.2.3.4\\영상\t드라마\\시즌2\\\t\t0\t0\n"
+            "\\\\1.2.3.4\\영상\t없는\\파일.mp4\t파일.mp4\t0\t0\n")
+    items = li.parse_list(text)
+    assert [(i.rel, i.is_dir) for i in items] == [("드라마\\1화.mkv", False), ("영화\\옮긴영상.mp4", False),
+                                                 ("드라마\\시즌2", True), ("없는\\파일.mp4", False)]
+    with tempfile.TemporaryDirectory() as root:
+        for rel in ("드라마/1화.mkv", "백업/영화/옮긴영상.mp4", "영화2/옮긴영상.mkv", "드라마/시즌2/a.mp4"):
+            p = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").close()
+        durs = {os.path.join(root, "백업", "영화", "옮긴영상.mp4"): 601.0,   # 1초 차이 → 맞음
+                os.path.join(root, "영화2", "옮긴영상.mkv"): 300.0}         # 다른 영상
+        f = core.Favorites(os.path.join(tempfile.gettempdir(), f"np_fav_imp_{os.getpid()}.json"))
+        try:
+            res = li.run_import(items, f, root, duration_of=lambda p: durs.get(p, 0.0))
+            assert sorted(os.path.relpath(p, root) for p in res.added) == sorted(
+                [os.path.join("드라마", "1화.mkv"), os.path.join("백업", "영화", "옮긴영상.mp4"),
+                 os.path.join("드라마", "시즌2")]), res.added
+            assert res.missing == ["없는\\파일.mp4"]
+            again = li.run_import(items, f, root, duration_of=lambda p: durs.get(p, 0.0))
+            assert len(again.added) == 0 and len(again.already) == 3   # 두 번 달지 않음
+        finally:
+            os.remove(f.path)
+
+
 def test_unc():
     assert smb.normalize_unc("smb://PC/영상/") == "\\\\PC\\영상"
     assert smb.normalize_unc("PC/영상") == "\\\\PC\\영상"
