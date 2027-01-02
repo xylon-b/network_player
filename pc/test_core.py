@@ -96,8 +96,9 @@ def test_like_key_and_migration():
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "f.json")
         import json
-        json.dump({"c:\\v\\a.mp4": {"path": "C:\\V\\a.mp4", "t": 100.0},
-                   "c:\\v\\dir": {"path": "C:\\V\\Dir", "t": 50.0}}, open(p, "w"))
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump({"c:\\v\\a.mp4": {"path": "C:\\V\\a.mp4", "t": 100.0},
+                       "c:\\v\\dir": {"path": "C:\\V\\Dir", "t": 50.0}}, fh)
         f = core.Favorites(p)
         assert f.contains("C:\\V\\a.mkv") and f.contains("C:\\V\\Dir", is_dir=True)
         assert f.paths() == ["C:\\V\\a.mp4", "C:\\V\\Dir"]
@@ -127,17 +128,19 @@ def test_shared_file_sync():
             f.set(root + "\\옛날.mp4", True, at=1000)
             f.set(root + "\\옛날.mp4", False, at=3000)
             shared = os.path.join(root, core.SHARED_LIKES_FILE)
-            json.dump({"format": "networkplayer-likes", "version": 1,
+            with open(shared, "w", encoding="utf-8") as fh:
+                json.dump({"format": "networkplayer-likes", "version": 1,
                        "likes": [{"path": "폰에서\\좋아요.mp4", "dir": False, "added": 2000},
                                  {"path": "옛날.mp4", "dir": False, "added": 2500},
                                  {"path": "시즌1", "dir": True, "added": 2000}],
-                       "removed": [{"key": "드라마\\영상", "at": 500}]}, open(shared, "w"), ensure_ascii=False)
+                       "removed": [{"key": "드라마\\영상", "at": 500}]}, fh, ensure_ascii=False)
             assert sharedlikes.sync_share(f, root) is True
             assert f.contains(root + "\\폰에서\\좋아요.mp4")
             assert f.contains(root + "\\시즌1", is_dir=True)
             assert f.contains(root + "\\드라마\\영상.mp4")        # 켬(1000)이 끔(500)보다 늦다
             assert not f.contains(root + "\\옛날.mp4")              # 끔(3000)이 켬(2500)보다 늦다
-            doc = json.load(open(shared, encoding="utf-8"))
+            with open(shared, encoding="utf-8") as fh:
+                doc = json.load(fh)
             paths = sorted(x["path"] for x in doc["likes"])
             assert paths == sorted(["드라마\\영상.mkv", "시즌1", "폰에서\\좋아요.mp4"]), paths
             assert {"key": "옛날", "at": 3000} in doc["removed"]
