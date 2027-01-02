@@ -111,27 +111,49 @@ object FavoriteRepair {
                     scanned.videos
                 }
                 val byBase = all.groupBy { baseName(it.name) }
+                // 이미 좋아요가 가리키는 파일과, 이번에 다른 좋아요에 붙인 파일은 다시 쓰지 않는다(한 파일에 좋아요 두 개 방지).
+                val taken = Favorites.inShare(server.id, server.share).values.map { it.path.lowercase() }.toMutableSet()
                 for ((_, old) in group) {
-                    val candidates = byBase[baseName(old.name)].orEmpty().filter { !it.path.equals(old.path, true) }
+                    val candidates = byBase[baseName(old.name)].orEmpty()
+                        .filter { !it.path.equals(old.path, true) && it.path.lowercase() !in taken }
                     if (candidates.isEmpty()) continue
                     val oldLen = WatchHistory.duration(old)
-                    val found = if (oldLen > 0) {
+                    val matches = if (oldLen > 0) {
                         val tolerance = maxOf(2_000L, oldLen / 100)
-                        candidates.take(6).map { c ->
+                        candidates.take(12).map { c ->
                             val len = if (WatchHistory.hasDuration(c)) WatchHistory.duration(c) else Thumbnails.probeDuration(server, c)
                             c to len
-                        }.filter { (_, len) -> len > 0 && kotlin.math.abs(len - oldLen) <= tolerance }
-                            .minByOrNull { (_, len) -> kotlin.math.abs(len - oldLen) }?.first
+                        }.filter { (_, len) -> len > 0 && kotlin.math.abs(len - oldLen) <= tolerance }.map { it.first }
                     } else {
-                        candidates.singleOrNull()
+                        // 예전 길이를 모르면 이름만으로는 확신할 수 없어서, 이름이 같은 영상이 하나뿐일 때만.
+                        listOfNotNull(candidates.singleOrNull())
                     }
-                    if (found != null) {
-                        relink(server, old, found)
-                        result[old] = found
-                    }
+                    val found = pickAmongCopies(old, matches) ?: continue
+                    taken += found.path.lowercase()
+                    relink(server, old, found)
+                    result[old] = found
                 }
             }
         result
+    }
+
+    /**
+     * 같은 영상이 여러 폴더에 복사돼 있으면 하나만 고른다.
+     * 1) 예전 폴더 이름과 같은 폴더에 있는 것, 2) 예전 경로와 앞부분이 가장 많이 겹치는 것, 3) 가장 최근에 바뀐 것.
+     */
+    fun pickAmongCopies(old: SmbEntry, copies: List<SmbEntry>): SmbEntry? {
+        if (copies.size <= 1) return copies.firstOrNull()
+        val oldParts = old.path.lowercase().split('\\').dropLast(1)
+        val oldFolder = oldParts.lastOrNull()
+        fun common(e: SmbEntry): Int {
+            val parts = e.path.lowercase().split('\\').dropLast(1)
+            return oldParts.zip(parts).takeWhile { (a, b) -> a == b }.size
+        }
+        return copies.sortedWith(
+            compareByDescending<SmbEntry> { it.path.lowercase().split('\\').dropLast(1).lastOrNull() == oldFolder }
+                .thenByDescending { common(it) }
+                .thenByDescending { it.modified },
+        ).first()
     }
 
     private suspend fun relink(server: ServerConfig, old: SmbEntry, found: SmbEntry) = withContext(Dispatchers.Main) {
