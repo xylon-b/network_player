@@ -78,6 +78,7 @@ fun FavoritesScreen(
     // PC에서 다시 인코딩하고 이름을 바꾼 파일을 찾아 좋아요를 옮긴다(화면을 열 때 한 번, 뒤에서).
     val scope = rememberCoroutineScope()
     val movedTo = remember { mutableMapOf<String, SmbEntry>() }
+    var deepSearching by remember { mutableStateOf(false) }
     var repairing by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     LaunchedEffect(Unit) {
         repairing = scope.launch {
@@ -89,10 +90,23 @@ fun FavoritesScreen(
             for (s in shares) runCatching { com.toy.networkplayer.data.SharedLikes.sync(s, force = false) }
             val current = Favorites.all()
                 .mapNotNull { f -> byId[f.serverId]?.let { s -> s.copy(share = f.share) to f.entry } }
-            val fixed = com.toy.networkplayer.data.FavoriteRepair.repair(current)
+            val outcome = com.toy.networkplayer.data.FavoriteRepair.repair(current)
+            val fixed = outcome.fixed
             fixed.forEach { (old, found) -> movedTo[old.path] = found }
             if (fixed.isNotEmpty()) {
                 android.widget.Toast.makeText(context, "바뀐 파일 ${fixed.size}개를 찾아 좋아요를 옮겼어요", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            // 같은 폴더에 없는 것은 공유폴더 전체에서 찾는다. 오래 걸릴 수 있어서, 여는 것은 기다리지 않는다.
+            if (outcome.missing.any { it.second.kind == MediaKind.VIDEO }) {
+                scope.launch {
+                    deepSearching = true
+                    val moved = runCatching { com.toy.networkplayer.data.FavoriteRepair.deepSearch(outcome.missing) }.getOrDefault(emptyMap())
+                    moved.forEach { (old, found) -> movedTo[old.path] = found }
+                    deepSearching = false
+                    if (moved.isNotEmpty()) {
+                        android.widget.Toast.makeText(context, "다른 폴더로 옮긴 영상 ${moved.size}개를 찾아 좋아요를 옮겼어요", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         }
     }
@@ -138,6 +152,14 @@ fun FavoritesScreen(
                 FILTERS.forEachIndexed { i, label ->
                     FilterChip(selected = filter == i, onClick = { filter = i; memory.filter = i }, label = { Text(label) })
                 }
+            }
+            if (deepSearching) {
+                Text(
+                    "옮겨진 영상을 공유폴더 전체에서 찾는 중...",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
             }
             if (shown.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
