@@ -1,5 +1,7 @@
 package com.toy.networkplayer.ui
 
+import androidx.compose.material3.TextButton
+
 import kotlinx.coroutines.launch
 
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +82,16 @@ fun FavoritesScreen(
     val scope = rememberCoroutineScope()
     val movedTo = remember { mutableMapOf<String, SmbEntry>() }
     var deepSearching by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+    var exportResult by remember { mutableStateOf<String?>(null) }
+    exportResult?.let { msg ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { exportResult = null },
+            confirmButton = { TextButton(onClick = { exportResult = null }) { Text("확인") } },
+            title = { Text("좋아요 목록 내보내기") },
+            text = { Text(msg) },
+        )
+    }
     var repairing by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     LaunchedEffect(Unit) {
         repairing = scope.launch {
@@ -145,6 +157,29 @@ fun FavoritesScreen(
             TopAppBar(
                 title = { Text("즐겨찾기") },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "뒤로") } },
+                actions = {
+                    TextButton(
+                        enabled = !exporting,
+                        onClick = {
+                            exporting = true
+                            scope.launch {
+                                val r = runCatching { com.toy.networkplayer.data.LikesExport.export(context, servers) }.getOrNull()
+                                exporting = false
+                                exportResult = when {
+                                    r == null -> "내보내지 못했어요. 잠시 뒤 다시 해 주세요."
+                                    r.count == 0 -> "PC에 있는 좋아요가 없어요."
+                                    else -> buildString {
+                                        append("좋아요 ${r.count}개를 내보냈어요.\n\n")
+                                        if (r.toShares.isNotEmpty()) append("PC 공유폴더 맨 위에 '${com.toy.networkplayer.data.LikesExport.FILE_NAME}'로 저장했어요:\n" + r.toShares.joinToString("\n") + "\n\n")
+                                        if (r.failedShares.isNotEmpty()) append("쓰지 못한 공유폴더(쓰기 권한 확인):\n" + r.failedShares.joinToString("\n") + "\n\n")
+                                        r.phoneFile?.let { append("폰에도 저장했어요: ${it.absolutePath}\n\n") }
+                                        append("PC 앱의 '좋아요 목록 가져오기'에서 이 파일을 고르면 PC에도 좋아요가 생겨요.")
+                                    }
+                                }
+                            }
+                        },
+                    ) { Text(if (exporting) "내보내는 중..." else "목록 내보내기") }
+                },
             )
         },
     ) { padding ->
