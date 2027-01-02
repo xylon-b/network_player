@@ -1,0 +1,74 @@
+name: Build PC player (Windows)
+
+on:
+  push:
+    branches: [main]
+    paths: ["pc/**", ".github/workflows/pc-player.yml"]
+  pull_request:
+    paths: ["pc/**", ".github/workflows/pc-player.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Self test
+        run: python test_core.py
+
+      # 재생 엔진: mpv 공식 위키에서 안내하는 윈도우용 libmpv 빌드 (shinchiro/mpv-winbuild-cmake)
+      - name: Download libmpv
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "ci" }
+          $rel = $null
+          for ($i = 1; $i -le 4 -and -not $rel; $i++) {
+            try { $rel = Invoke-RestMethod -Headers $headers "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" }
+            catch { Write-Host "retry $i"; Start-Sleep -Seconds (10 * $i) }
+          }
+          $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}-git-[0-9a-f]+\.7z$' } | Select-Object -First 1
+          if (-not $asset) { $rel.assets.name; throw "libmpv asset not found" }
+          Write-Host "libmpv: $($asset.name)"
+          Invoke-WebRequest -Headers $headers $asset.browser_download_url -OutFile mpv-dev.7z
+          New-Item -ItemType Directory -Force lib | Out-Null
+          7z e mpv-dev.7z -olib libmpv-2.dll -r -y
+          if (-not (Test-Path lib/libmpv-2.dll)) { throw "libmpv-2.dll missing" }
+          Get-Item lib/libmpv-2.dll | Format-List Name, Length
+          "$($asset.name)" | Out-File -Encoding utf8 lib/LIBMPV_VERSION.txt
+
+      - name: Make icon
+        run: python make_icon.py icon.ico
+
+      - name: Build exe
+        run: >
+          pyinstaller --noconfirm --windowed --name NetworkPlayer --icon icon.ico
+          --add-binary "lib/libmpv-2.dll;."
+          --exclude-module tkinter --exclude-module PIL
+          main.py
+
+      - name: Smoke test (exe loads libmpv)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/NetworkPlayer/NetworkPlayer.exe -ArgumentList "--selftest", "$PWD/selftest.txt" -Wait -PassThru
+          Get-Content selftest.txt
+          if ($p.ExitCode -ne 0) { throw "selftest failed" }
+
+      - name: Add readme and licenses
+        shell: pwsh
+        run: |
+          Copy-Item docs/*.txt dist/NetworkPlayer/
+          Copy-Item lib/LIBMPV_VERSION.txt dist/NetworkPlayer/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetworkPlayer-windows
+          path: pc/dist/NetworkPlayer

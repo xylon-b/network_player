@@ -8,3 +8,9 @@ captures/
 keystore.properties
 *.jks
 upload-key*
+# PC 플레이어
+__pycache__/
+pc/dist/
+pc/lib/
+pc/*.spec
+pc/icon.ico

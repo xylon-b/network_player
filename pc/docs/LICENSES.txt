@@ -1,0 +1,13 @@
+네트워크 플레이어 (PC) - 사용한 오픈소스
+
+- mpv / libmpv (재생 엔진)  https://mpv.io
+  라이선스: GPLv2 이상 (이 배포본의 libmpv-2.dll 은 GPL 구성요소를 포함한 빌드)
+  윈도우 빌드: https://github.com/shinchiro/mpv-winbuild-cmake
+  소스: https://github.com/mpv-player/mpv
+- FFmpeg (mpv 안에 포함)  https://ffmpeg.org  GPL/LGPL
+- Qt 6 / PySide6 (화면)  https://www.qt.io  LGPLv3
+- python-mpv  https://github.com/jaseg/python-mpv  GPLv2 이상 또는 LGPLv2.1 이상
+- Material Icons 모양 (아이콘)  https://fonts.google.com/icons  Apache License 2.0
+- Python  https://www.python.org  PSF License
+
+이 프로그램은 개인 사용을 위해 만들었으며, 위 라이선스 전문은 각 프로젝트 홈페이지에서 볼 수 있습니다.
