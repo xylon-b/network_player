@@ -2,6 +2,8 @@ package com.toy.networkplayer.ui
 
 import com.toy.networkplayer.data.VideoSetting
 import com.toy.networkplayer.data.VideoSettings
+import com.toy.networkplayer.data.PlaybackDiagnosis
+import com.toy.networkplayer.data.PlaybackIssues
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Favorite
 import com.toy.networkplayer.data.Favorites
@@ -38,6 +40,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -54,6 +57,7 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -79,6 +83,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
@@ -184,6 +198,13 @@ fun PlayerScreen(
     // 화면 꾸미기 설정
     var hiddenItems by remember { mutableStateOf(PlayerPrefs.hiddenItems(prefs)) }
     var controlAlign by remember { mutableStateOf(PlayerPrefs.controlAlign(prefs)) }
+    // TV는 리모컨이라 끌어서 옮기는 플로팅 제어버튼 대신 아래 제어바를 쓴다.
+    val tv = isTv()
+    val barAlign = if (tv && controlAlign == ControlAlign.FLOAT) ControlAlign.CENTER else controlAlign
+    val rootFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
+    var fabScale by remember { mutableFloatStateOf(PlayerPrefs.fabScale(prefs)) }
+    var ctrlScale by remember { mutableFloatStateOf(PlayerPrefs.ctrlScale(prefs)) }
     var settingsOpen by remember { mutableStateOf(false) }
     var brightnessMode by remember { mutableStateOf(PlayerPrefs.brightnessMode(prefs)) }
     var fixedBrightness by remember { mutableFloatStateOf(PlayerPrefs.fixedBrightness(prefs)) }
@@ -310,6 +331,15 @@ fun PlayerScreen(
         showHud(if (delta > 0) "+${delta / 1000}초" else "${delta / 1000}초")
     }
 
+    /** 재생 문제를 진단해서 '다시 인코딩할 영상' 기록에 남긴다. */
+    fun diagnose(event: String, failed: Boolean = false, counts: Boolean = true) {
+        val entry = videos[index]
+        val report = runCatching {
+            PlaybackDiagnosis.capture(server, entry, player, event, DECODERS[decoder], softwareFallback)
+        }.getOrNull()
+        PlaybackIssues.record(server, entry, videoInfo(player), failed = failed, report = report, counts = counts)
+    }
+
     fun togglePlay() {
         if (player.isPlaying) player.pause() else player.play()
     }
@@ -376,6 +406,8 @@ fun PlayerScreen(
                     error = null
                 }
                 MediaPlayer.Event.Vout -> {
+                    // 준비 전에 온 알림도 숫자는 남겨 둔다(감시 루프가 놓친 화면 붙음을 알아채도록).
+                    load.rawVout = e.voutCount
                     if (!load.armed) return@setEventListener
                     load.voutCount = e.voutCount
                     if (e.voutCount > 0) {
@@ -404,7 +436,7 @@ fun PlayerScreen(
                 MediaPlayer.Event.LengthChanged -> {
                     if (!load.armed) return@setEventListener
                     length = e.lengthChanged
-                    WatchHistory.setDuration(server, videos[index].path, e.lengthChanged)
+                    WatchHistory.setDuration(videos[index], e.lengthChanged)
                 }
                 MediaPlayer.Event.Buffering -> { buffering = e.buffering < 100f }
                 MediaPlayer.Event.EndReached -> {
@@ -422,6 +454,7 @@ fun PlayerScreen(
                         error = "재생할 수 없는 파일이거나 연결이 끊겼어요"
                         buffering = false
                         switching = false
+                        diagnose("재생 오류(엔진이 파일을 열지 못함)", failed = true)
                     }
                 }
                 else -> Unit
@@ -459,6 +492,7 @@ fun PlayerScreen(
         load.armed = false
         load.timeSeen = false
         load.voutCount = 0
+        load.rawVout = 0
         buffering = true
         error = null
         if (newVideo && load.started) {
@@ -518,6 +552,13 @@ fun PlayerScreen(
                 if (player.videoTracksCount == 0) {
                     // 소리만 있는 파일
                     if (switching) switching = false
+                } else if (load.voutCount == 0 && load.rawVout > 0) {
+                    // 화면 붙음 알림이 이 영상을 받을 준비가 되기 전에 와서 놓친 경우(빨리 열리는 영상).
+                    // 실제로는 화면이 나오고 있으니 다시 불러오지 않고 상태만 맞춘다.
+                    load.voutCount = load.rawVout
+                    readVideoAspect(player)?.let { videoAspect = it }
+                    switching = false
+                    noVoutSince = 0L
                 } else if (load.voutCount == 0) {
                     val wall = System.currentTimeMillis()
                     if (noVoutSince == 0L) {
@@ -527,9 +568,11 @@ fun PlayerScreen(
                             recoveries++
                             if (recoveries >= 2 && decoder != DECODER_SW) softwareFallback = true
                             showHud("화면이 안 나와서 다시 불러왔어요")
+                            diagnose("화면이 안 나옴 → 다시 불러옴")
                             reload(player.time)
                         } else {
                             error = "영상 화면을 띄우지 못했어요. 옵션에서 디코더를 바꿔 보세요"
+                            diagnose("화면을 끝내 못 띄움", failed = true)
                         }
                         break
                     }
@@ -577,6 +620,7 @@ fun PlayerScreen(
                 // 두 번째로 굳으면 이 영상은 소프트웨어로 돌린다.
                 if (recoveries >= 2 && decoder != DECODER_SW) softwareFallback = true
                 showHud("화면이 멈춰서 다시 불러왔어요")
+                diagnose("화면이 멈춤 → 다시 불러옴")
                 reload(now)
                 break
             }
@@ -732,7 +776,63 @@ fun PlayerScreen(
         },
     )
 
-    Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { screenSize = it }) {
+    // TV 리모컨: 제어바가 숨어 있을 때 좌우 = 10초 이동(꾹 누르면 30초씩), 가운데 = 재생/일시정지,
+    // 위/아래/메뉴 = 제어바 열기. 제어바가 보이면 방향키는 버튼 사이를 옮겨 다닌다.
+    fun onRemoteKey(e: KeyEvent): Boolean {
+        if (e.type != KeyEventType.KeyDown) return false
+        val repeat = e.nativeKeyEvent.repeatCount
+        when (e.key) {
+            Key.MediaPlayPause -> { togglePlay(); return true }
+            Key.MediaPlay -> { player.play(); return true }
+            Key.MediaPause -> { player.pause(); return true }
+            Key.MediaNext -> { goNext(); return true }
+            Key.MediaPrevious -> { goPrev(); return true }
+            Key.MediaFastForward -> { skip(SKIP_MS); return true }
+            Key.MediaRewind -> { skip(-SKIP_MS); return true }
+        }
+        if (controlsVisible || panelOpen || settingsOpen) {
+            touch()
+            return false
+        }
+        return when (e.key) {
+            Key.DirectionLeft, Key.DirectionRight -> {
+                val step = if (repeat >= 3) SKIP_MS * 3 else SKIP_MS
+                skip(if (e.key == Key.DirectionRight) step else -step)
+                true
+            }
+            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                val wasPlaying = player.isPlaying
+                togglePlay()
+                showHud(if (wasPlaying) "일시정지" else "재생")
+                true
+            }
+            Key.DirectionUp, Key.DirectionDown, Key.Menu -> { touch(); true }
+            else -> false
+        }
+    }
+
+    if (tv) {
+        // 제어바가 뜨면 재생 버튼에, 숨으면 화면 전체에 리모컨 초점을 둔다.
+        LaunchedEffect(controlsVisible) {
+            delay(80)
+            runCatching { if (controlsVisible) playFocus.requestFocus() else rootFocus.requestFocus() }
+        }
+        BackHandler(enabled = controlsVisible || panelOpen) {
+            panelOpen = false
+            controlsVisible = false
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .onSizeChanged { screenSize = it }
+            .then(
+                if (tv) Modifier.onPreviewKeyEvent { onRemoteKey(it) }.focusRequester(rootFocus).focusable()
+                else Modifier,
+            ),
+    ) {
         AndroidView(
             // 회전을 위해 TextureView를 쓰고, 화면비는 영상 상자 크기로 직접 맞춘다(엔진은 상자를 꽉 채움).
             factory = { ctx ->
@@ -803,6 +903,11 @@ fun PlayerScreen(
                     liked = liked,
                     onLike = { like() },
                     onRotate = { cycleOrientation() },
+                    onReport = {
+                        diagnose("직접 기록(재생이 이상함)", counts = false)
+                        showHud("진단을 남겼어요 · 설정 > 다시 인코딩할 영상")
+                        touch()
+                    },
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
                 BottomBar(
@@ -811,7 +916,8 @@ fun PlayerScreen(
                     length = length,
                     hasPrev = hasPrev,
                     hasNext = hasNext,
-                    align = controlAlign,
+                    align = barAlign,
+                    playFocus = if (tv) playFocus else null,
                     onPlayPause = { togglePlay(); touch() },
                     onSkip = { delta -> seekTo(time + delta); touch() },
                     onPrev = { goPrev(); touch() },
@@ -830,7 +936,7 @@ fun PlayerScreen(
                     },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
-                if (controlAlign == ControlAlign.FLOAT) {
+                if (barAlign == ControlAlign.FLOAT) {
                     FloatingControlBar(
                         prefs = prefs,
                         playing = playing,
@@ -841,12 +947,14 @@ fun PlayerScreen(
                         onPrev = { goPrev(); touch() },
                         onNext = { goNext(); touch() },
                         onMoved = { touch() },
+                        scale = ctrlScale,
                     )
                 }
             }
         }
 
         FloatingOptions(
+            scale = fabScale,
             visible = controlsVisible,
             open = panelOpen,
             onOpenChange = { panelOpen = it; touch() },
@@ -924,6 +1032,10 @@ fun PlayerScreen(
                     PlayerPrefs.setFixedBrightness(prefs, v)
                     setWindowBrightness(v)
                 },
+                fabScale = fabScale,
+                onFabScale = { fabScale = it; PlayerPrefs.setFabScale(prefs, it) },
+                ctrlScale = ctrlScale,
+                onCtrlScale = { ctrlScale = it; PlayerPrefs.setCtrlScale(prefs, it) },
                 onDismiss = { settingsOpen = false; touch() },
             )
         }
@@ -980,6 +1092,8 @@ private class PlayerLoad {
     var armed = false
     var timeSeen = false
     var voutCount = 0
+    /** 준비 여부와 상관없이 마지막으로 받은 화면 수. */
+    @Volatile var rawVout = 0
     @Volatile var released = false
     var layout: VLCVideoLayout? = null
 }
@@ -1003,6 +1117,13 @@ private val SCALES = listOf(
     AspectOption("4:3", FitMode.FIT, 4f / 3f),
     AspectOption("1:1", FitMode.FIT, 1f),
 )
+
+/** 다시 인코딩 목록에 남길 영상 정보(코덱, 해상도, 프레임). 모르면 빈 문자열. */
+private fun videoInfo(player: MediaPlayer): String = runCatching {
+    val t = player.currentVideoTrack ?: return@runCatching ""
+    val fps = if (t.frameRateDen > 0) "%.2ffps".format(t.frameRateNum.toFloat() / t.frameRateDen) else ""
+    listOf(t.codec ?: "", if (t.width > 0) "${t.width}x${t.height}" else "", fps).filter { it.isNotBlank() }.joinToString(" · ")
+}.getOrDefault("")
 
 /** 영상 트랙의 표시 비율. 휴대폰 세로 영상처럼 회전 정보가 있으면 가로세로를 바꾼다. */
 private fun readVideoAspect(player: MediaPlayer): Float? {
@@ -1053,6 +1174,7 @@ private fun TopBar(
     liked: Boolean,
     onLike: () -> Unit,
     onRotate: () -> Unit,
+    onReport: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -1072,6 +1194,7 @@ private fun TopBar(
                 tint = if (liked) HEART else Color.White,
             )
         }
+        IconButton(onClick = onReport) { Icon(Icons.Default.BugReport, "재생 문제 기록", tint = Color.White) }
         IconButton(onClick = onRotate) { Icon(Icons.Default.ScreenRotation, "화면 방향", tint = Color.White) }
     }
 }
@@ -1091,6 +1214,7 @@ private fun BottomBar(
     onDrag: (Float) -> Unit,
     onDragEnd: () -> Unit,
     modifier: Modifier = Modifier,
+    playFocus: FocusRequester? = null,
 ) {
     Column(
         modifier
@@ -1127,7 +1251,7 @@ private fun BottomBar(
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ControlButtons(playing, hasPrev, hasNext, onPlayPause, onSkip, onPrev, onNext)
+                ControlButtons(playing, hasPrev, hasNext, onPlayPause, onSkip, onPrev, onNext, playFocus = playFocus)
             }
         }
     }
@@ -1143,12 +1267,16 @@ private fun ControlButtons(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     gap: Dp = 12.dp,
+    playFocus: FocusRequester? = null,
 ) {
-    IconButton(onClick = onPrev, enabled = hasPrev) { Icon(Icons.Default.SkipPrevious, "이전", tint = barTint(hasPrev)) }
+    IconButton(onClick = onPrev, enabled = hasPrev, modifier = Modifier.tvFocus()) { Icon(Icons.Default.SkipPrevious, "이전", tint = barTint(hasPrev)) }
     Spacer(Modifier.width(gap))
-    IconButton(onClick = { onSkip(-SKIP_MS) }) { Icon(Icons.Default.Replay10, "10초 뒤로", tint = Color.White) }
+    IconButton(onClick = { onSkip(-SKIP_MS) }, modifier = Modifier.tvFocus()) { Icon(Icons.Default.Replay10, "10초 뒤로", tint = Color.White) }
     Spacer(Modifier.width(gap))
-    IconButton(onClick = onPlayPause, modifier = Modifier.size(56.dp)) {
+    IconButton(
+        onClick = onPlayPause,
+        modifier = Modifier.size(56.dp).then(if (playFocus != null) Modifier.focusRequester(playFocus) else Modifier).tvFocus(),
+    ) {
         Icon(
             if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
             if (playing) "일시정지" else "재생",
@@ -1157,9 +1285,9 @@ private fun ControlButtons(
         )
     }
     Spacer(Modifier.width(gap))
-    IconButton(onClick = { onSkip(SKIP_MS) }) { Icon(Icons.Default.Forward10, "10초 앞으로", tint = Color.White) }
+    IconButton(onClick = { onSkip(SKIP_MS) }, modifier = Modifier.tvFocus()) { Icon(Icons.Default.Forward10, "10초 앞으로", tint = Color.White) }
     Spacer(Modifier.width(gap))
-    IconButton(onClick = onNext, enabled = hasNext) { Icon(Icons.Default.SkipNext, "다음", tint = barTint(hasNext)) }
+    IconButton(onClick = onNext, enabled = hasNext, modifier = Modifier.tvFocus()) { Icon(Icons.Default.SkipNext, "다음", tint = barTint(hasNext)) }
 }
 
 /**
@@ -1176,6 +1304,7 @@ private fun FloatingControlBar(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onMoved: () -> Unit,
+    scale: Float,
 ) {
     // 기본은 화면 아래쪽 가운데(탐색 막대 바로 위).
     var fx by remember { mutableFloatStateOf(prefs.getFloat("ctrl_x", 0.5f)) }
@@ -1190,9 +1319,9 @@ private fun FloatingControlBar(
             Modifier
                 .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
                 .onSizeChanged { barSize = it }
-                .background(Color(0xCC202020), RoundedCornerShape(36.dp))
-                .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(36.dp))
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+                .background(Color(0xCC202020), RoundedCornerShape(10.dp * scale))
+                .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(10.dp * scale))
+                .padding(horizontal = 2.dp * scale, vertical = 2.dp * scale),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -1200,7 +1329,7 @@ private fun FloatingControlBar(
                 "옮기기",
                 tint = Color(0xAAFFFFFF),
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(34.dp * scale)
                     .pointerInput(w, h) {
                         detectDragGestures(
                             onDragEnd = { prefs.edit().putFloat("ctrl_x", fx).putFloat("ctrl_y", fy).apply() },
@@ -1211,10 +1340,34 @@ private fun FloatingControlBar(
                             onMoved()
                         }
                     }
-                    .padding(8.dp),
+                    .padding(7.dp * scale),
             )
-            ControlButtons(playing, hasPrev, hasNext, onPlayPause, onSkip, onPrev, onNext, gap = 2.dp)
+            SmallButton(Icons.Default.SkipPrevious, "이전", scale, hasPrev, onClick = onPrev)
+            SmallButton(Icons.Default.Replay10, "10초 뒤로", scale) { onSkip(-SKIP_MS) }
+            SmallButton(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "일시정지" else "재생", scale, big = true, onClick = onPlayPause)
+            SmallButton(Icons.Default.Forward10, "10초 앞으로", scale) { onSkip(SKIP_MS) }
+            SmallButton(Icons.Default.SkipNext, "다음", scale, hasNext, onClick = onNext)
         }
+    }
+}
+
+/** 플로팅 제어버튼용 작은 버튼. scale에 따라 칸과 아이콘 크기가 같이 바뀐다. */
+@Composable
+private fun SmallButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    scale: Float,
+    enabled: Boolean = true,
+    big: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(width = (if (big) 44.dp else 38.dp) * scale, height = 40.dp * scale)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, tint = barTint(enabled), modifier = Modifier.size((if (big) 32.dp else 24.dp) * scale))
     }
 }
 

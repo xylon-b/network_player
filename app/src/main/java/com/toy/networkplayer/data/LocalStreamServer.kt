@@ -76,7 +76,8 @@ object LocalStreamServer {
                 }
                 val path = segments.drop(1).joinToString("\\") { Uri.decode(it) }
 
-                SmbRepository.openRead(server, path).use { file ->
+                var file = SmbRepository.openRead(server, path)
+                try {
                     val size = file.fileInformation.standardInformation.endOfFile
                     val range = parseRange(headers["range"], size)
                     val start = range?.first ?: 0L
@@ -102,14 +103,27 @@ object LocalStreamServer {
 
                     val buf = ByteArray(CHUNK)
                     var pos = start
+                    var reopened = 0
                     while (pos <= end) {
                         val want = minOf(CHUNK.toLong(), end - pos + 1).toInt()
-                        val n = file.read(buf, pos, 0, want)
+                        val n = try {
+                            file.read(buf, pos, 0, want)
+                        } catch (e: Exception) {
+                            // 재생 중에 SMB 연결이 끊기면 영상이 멈추지 않도록, 새 연결로 파일을 다시 열어 그 자리부터 이어 읽는다.
+                            if (++reopened > 2) throw e
+                            Log.w(TAG, "read failed at $pos, reopening", e)
+                            runCatching { file.close() }
+                            file = SmbRepository.openRead(server, path)
+                            continue
+                        }
                         if (n <= 0) break
                         out.write(buf, 0, n)
                         pos += n
+                        reopened = 0
                     }
                     out.flush()
+                } finally {
+                    runCatching { file.close() }
                 }
             } catch (e: SocketException) {
                 // 탐색할 때 재생 엔진이 이전 연결을 끊는 건 정상이다.

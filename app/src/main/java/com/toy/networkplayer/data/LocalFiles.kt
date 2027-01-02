@@ -54,6 +54,10 @@ object LocalFiles {
         isDirectory = f.isDirectory,
         size = if (f.isDirectory) 0L else f.length(),
         modified = f.lastModified(),
+        // 안드로이드 저장소는 만든 시각을 따로 안 남기는 경우가 많다. 그때는 수정 시각과 같게 나온다.
+        created = runCatching {
+            java.nio.file.Files.readAttributes(f.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java).creationTime().toMillis()
+        }.getOrDefault(0L),
     )
 
     suspend fun list(path: String, showHidden: Boolean): List<SmbEntry> = withContext(Dispatchers.IO) {
@@ -62,6 +66,7 @@ object LocalFiles {
         files.asSequence()
             .filter { showHidden || !it.name.startsWith(".") }
             .map { entryOf(it) }
+            .filter { !HiddenFolders.isHidden(ServerConfig.LOCAL, it) }
             .sortedWith(compareBy<SmbEntry> { !it.isDirectory }.thenBy(NaturalOrder) { it.name })
             .toList()
     }
