@@ -63,6 +63,8 @@ def test_stores():
         f = core.Favorites(os.path.join(d, "f.json"))
         assert f.toggle("X:\\a.mkv") is True
         assert core.Favorites(os.path.join(d, "f.json")).contains("x:\\A.MKV")
+        assert core.Favorites(os.path.join(d, "f.json")).contains("x:\\a.mp4")  # 다시 인코딩해도 같은 좋아요
+        assert not f.contains("x:\\a.mkv", is_dir=True)
         s = core.Settings(os.path.join(d, "s.json"))
         assert s["volume"] == 80
         s["volume"] = 55
@@ -84,6 +86,64 @@ def test_smart_shuffle():
         assert order == ["long.mp4"]
         order = core.smart_shuffle(["long.mp4", "short.mp4"], h, core.ShuffleOptions(only_unwatched=True))
         assert order == ["short.mp4"]
+
+
+def test_like_key_and_migration():
+    assert core.like_key("드라마\\영상.MKV") == "드라마\\영상"
+    assert core.like_key("/드라마/시즌1/", is_dir=True) == "dir|드라마\\시즌1"
+    assert core.like_key("a\\noext") == "a\\noext"
+    assert core.like_key("a\\.hidden") == "a\\.hidden"
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "f.json")
+        import json
+        json.dump({"c:\\v\\a.mp4": {"path": "C:\\V\\a.mp4", "t": 100.0},
+                   "c:\\v\\dir": {"path": "C:\\V\\Dir", "t": 50.0}}, open(p, "w"))
+        f = core.Favorites(p)
+        assert f.contains("C:\\V\\a.mkv") and f.contains("C:\\V\\Dir", is_dir=True)
+        assert f.paths() == ["C:\\V\\a.mp4", "C:\\V\\Dir"]
+
+
+def test_merge_latest_wins():
+    local = {"a": {"path": "A.mkv", "dir": False, "added": 100}}
+    remote = {"a": {"path": "A.mp4", "dir": False, "added": 50}, "b": {"path": "B.mp4", "dir": False, "added": 10}}
+    likes, removed = core.merge_likes(local, {}, remote, {"b": 20, "c": 5})
+    assert likes == {"a": {"path": "A.mkv", "dir": False, "added": 100}}  # 이 기기 경로 유지
+    assert removed == {"b": 20, "c": 5}
+    likes, removed = core.merge_likes({}, {"a": 200}, remote, {})
+    assert "a" not in likes and removed["a"] == 200
+    text = core.write_shared_likes(likes, removed)
+    assert core.parse_shared_likes(text) == (likes, removed)
+
+
+def test_shared_file_sync():
+    from networkplayer import sharedlikes
+    with tempfile.TemporaryDirectory() as root:
+        orig = sharedlikes.unc_share_root
+        sharedlikes.unc_share_root = lambda p: root if p.startswith(root) else None
+        try:
+            import json
+            f = core.Favorites(os.path.join(root, "local.json"))
+            f.set(root + "\\드라마\\영상.mkv", True, at=1000)
+            f.set(root + "\\옛날.mp4", True, at=1000)
+            f.set(root + "\\옛날.mp4", False, at=3000)
+            shared = os.path.join(root, core.SHARED_LIKES_FILE)
+            json.dump({"format": "networkplayer-likes", "version": 1,
+                       "likes": [{"path": "폰에서\\좋아요.mp4", "dir": False, "added": 2000},
+                                 {"path": "옛날.mp4", "dir": False, "added": 2500},
+                                 {"path": "시즌1", "dir": True, "added": 2000}],
+                       "removed": [{"key": "드라마\\영상", "at": 500}]}, open(shared, "w"), ensure_ascii=False)
+            assert sharedlikes.sync_share(f, root) is True
+            assert f.contains(root + "\\폰에서\\좋아요.mp4")
+            assert f.contains(root + "\\시즌1", is_dir=True)
+            assert f.contains(root + "\\드라마\\영상.mp4")        # 켬(1000)이 끔(500)보다 늦다
+            assert not f.contains(root + "\\옛날.mp4")              # 끔(3000)이 켬(2500)보다 늦다
+            doc = json.load(open(shared, encoding="utf-8"))
+            paths = sorted(x["path"] for x in doc["likes"])
+            assert paths == sorted(["드라마\\영상.mkv", "시즌1", "폰에서\\좋아요.mp4"]), paths
+            assert {"key": "옛날", "at": 3000} in doc["removed"]
+            assert sharedlikes.sync_share(f, root) is False          # 두 번째는 바뀐 것 없음
+        finally:
+            sharedlikes.unc_share_root = orig
 
 
 def test_unc():

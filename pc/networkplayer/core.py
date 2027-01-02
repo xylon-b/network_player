@@ -339,37 +339,151 @@ class History(JsonStore):
             self.save()
 
 
+def like_key(path: str, is_dir: bool = False) -> str:
+    """좋아요를 맞춰 보는 키 (휴대폰/TV 앱과 같은 규칙, docs/shared-likes.md).
+
+    소문자, 구분자는 '\\', 앞뒤 '\\'는 떼고, 폴더는 'dir|' 접두사, 파일은 확장자를 뺀다.
+    PC에서 영상.mkv 를 영상.mp4 로 다시 인코딩해도 같은 좋아요로 본다.
+    """
+    p = path.replace("/", "\\").strip("\\").lower()
+    if is_dir:
+        return "dir|" + p
+    name = p.rsplit("\\", 1)[-1]
+    dot = name.rfind(".")
+    return p[: len(p) - (len(name) - dot)] if dot > 0 else p
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
 class Favorites(JsonStore):
-    """좋아요한 파일/폴더. {키: {"path":..., "t":...}}"""
+    """좋아요한 파일/폴더.
+
+    {"likes": {키: {"path", "dir", "added"(ms)}}, "removed": {키: ms}}
+    removed 는 좋아요를 끈 기록. 공유 폴더 좋아요 파일과 합칠 때 예전 목록이 되살아나지 않게 남긴다.
+    """
+
+    REMOVED_KEEP_MS = 183 * 86400 * 1000  # 반년
 
     def __init__(self, path: str | None = None):
         super().__init__(path or os.path.join(data_dir(), "favorites.json"), {})
+        self.listeners: list = []   # fn(path) : 좋아요가 바뀔 때
+        if "likes" not in self.data or not isinstance(self.data.get("likes"), dict):
+            # 예전 형식 {전체경로 소문자: {"path", "t"(초)}} 옮기기
+            likes = {}
+            for v in list(self.data.values()):
+                if isinstance(v, dict) and v.get("path"):
+                    d = not is_playable(v["path"])
+                    likes[like_key(v["path"], d)] = {"path": v["path"], "dir": d, "added": int(float(v.get("t", 0)) * 1000)}
+            self.data = {"likes": likes, "removed": {}}
+            if likes:
+                self.save()
+        self.data.setdefault("removed", {})
 
-    def contains(self, path: str) -> bool:
-        return norm_key(path) in self.data
+    @property
+    def likes(self) -> dict:
+        return self.data["likes"]
 
-    def toggle(self, path: str) -> bool:
-        k = norm_key(path)
-        if k in self.data:
-            del self.data[k]
-            liked = False
-        else:
-            self.data[k] = {"path": path, "t": time.time()}
-            liked = True
-        self.save()
+    @property
+    def removed(self) -> dict:
+        return self.data["removed"]
+
+    def contains(self, path: str, is_dir: bool = False) -> bool:
+        return like_key(path, is_dir) in self.likes
+
+    def set(self, path: str, liked: bool, is_dir: bool = False, at: int | None = None, notify: bool = True):
+        k = like_key(path, is_dir)
+        at = at or _now_ms()
+        with self._lock:
+            if liked:
+                self.likes[k] = {"path": path, "dir": is_dir, "added": at}
+                self.removed.pop(k, None)
+            elif k in self.likes:
+                del self.likes[k]
+                self.removed[k] = at
+            else:
+                return
+            self.save()
+        if notify:
+            for fn in list(self.listeners):
+                fn(path)
+
+    def toggle(self, path: str, is_dir: bool = False) -> bool:
+        liked = not self.contains(path, is_dir)
+        self.set(path, liked, is_dir)
         return liked
 
     def paths(self) -> list[str]:
-        items = [v for v in self.data.values() if isinstance(v, dict) and v.get("path")]
-        items.sort(key=lambda v: v.get("t", 0), reverse=True)
+        items = [v for v in list(self.likes.values()) if isinstance(v, dict) and v.get("path")]
+        items.sort(key=lambda v: v.get("added", 0), reverse=True)
         return [v["path"] for v in items]
 
-    def rename(self, old: str, new: str):
-        r = self.data.pop(norm_key(old), None)
+    def rename(self, old: str, new: str, is_dir: bool = False):
+        k = like_key(old, is_dir)
+        r = self.likes.get(k)
         if isinstance(r, dict):
-            r["path"] = new
-            self.data[norm_key(new)] = r
-            self.save()
+            if like_key(new, is_dir) != k:
+                self.set(old, False, is_dir, notify=False)
+            self.set(new, True, is_dir, at=int(r.get("added", 0)) or None)
+
+    def forget(self, path: str, is_dir: bool = False):
+        self.set(path, False, is_dir)
+
+    def prune(self, now_ms: int | None = None):
+        cut = (now_ms or _now_ms()) - self.REMOVED_KEEP_MS
+        with self._lock:
+            for k in [k for k, t in self.removed.items() if t < cut]:
+                del self.removed[k]
+
+
+# ---------------------------------------------------------------- 공유 폴더 좋아요 파일
+
+SHARED_LIKES_FILE = ".networkplayer_likes.json"
+
+
+def parse_shared_likes(text: str) -> tuple[dict, dict]:
+    """→ (likes {키: {"path","dir","added"}}, removed {키: ms})"""
+    o = json.loads(text) if text.strip() else {}
+    likes: dict = {}
+    for x in o.get("likes") or []:
+        if not isinstance(x, dict) or not x.get("path"):
+            continue
+        d = bool(x.get("dir"))
+        added = int(x.get("added") or 0)
+        k = like_key(x["path"], d)
+        if likes.get(k, {}).get("added", -1) < added:
+            likes[k] = {"path": x["path"], "dir": d, "added": added}
+    removed: dict = {}
+    for x in o.get("removed") or []:
+        if isinstance(x, dict) and x.get("key"):
+            removed[x["key"]] = max(removed.get(x["key"], 0), int(x.get("at") or 0))
+    return likes, removed
+
+
+def write_shared_likes(likes: dict, removed: dict) -> str:
+    return json.dumps({
+        "format": "networkplayer-likes",
+        "version": 1,
+        "likes": [{"path": v["path"], "dir": v["dir"], "added": v["added"]}
+                  for v in sorted(likes.values(), key=lambda v: v["path"].lower())],
+        "removed": [{"key": k, "at": removed[k]} for k in sorted(removed)],
+    }, ensure_ascii=False, indent=2)
+
+
+def merge_likes(local: dict, local_removed: dict, remote: dict, remote_removed: dict) -> tuple[dict, dict]:
+    """키마다 가장 최근 일(켬/끔)이 이긴다. 켬과 끔이 같은 시각이면 켬."""
+    likes, removed = {}, {}
+    for k in set(local) | set(local_removed) | set(remote) | set(remote_removed):
+        cands = [x for x in (local.get(k), remote.get(k)) if x]
+        add = max(cands, key=lambda x: x["added"]) if cands else None
+        gone = max(local_removed.get(k, 0), remote_removed.get(k, 0))
+        if add is not None and add["added"] >= gone:
+            base = local.get(k) or add  # 이 기기의 경로가 더 정확하다 (다시 인코딩 뒤 확장자가 바뀌었을 수 있음)
+            likes[k] = {"path": base["path"], "dir": base["dir"], "added": add["added"]}
+        elif gone > 0:
+            removed[k] = gone
+    return likes, removed
 
 
 class VideoSettings(JsonStore):

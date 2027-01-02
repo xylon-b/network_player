@@ -12,6 +12,7 @@ from .browser import RECENT, BrowserWidget
 from .dialogs import NetworkDialog, SettingsDialog, ShortcutsDialog
 from .player import PlayerWidget
 from .style import app_icon
+from .sharedlikes import SharedLikes
 from .thumbs import ThumbnailService
 
 MEDIA_FILTER = ("영상/사진 (" + " ".join(f"*.{e}" for e in sorted(core.VIDEO_EXT | core.IMAGE_EXT | core.AUDIO_EXT))
@@ -29,6 +30,7 @@ class MainWindow(QMainWindow):
         self.favorites = core.Favorites()
         self.vsettings = core.VideoSettings()
         self.thumbs = ThumbnailService(self)
+        self.shared = SharedLikes(self.favorites, self.settings, self)
 
         self.stack = QStackedWidget()
         self.browser = BrowserWidget(self.settings, self.history, self.favorites, self.thumbs)
@@ -37,6 +39,8 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.player)
         self.setCentralWidget(self.stack)
 
+        self.browser.shared = self.shared
+        self.shared.changed.connect(self._on_shared_likes)
         self.browser.play_requested.connect(self.play)
         self.browser.add_network_requested.connect(self.add_network)
         self.browser.settings_requested.connect(self.show_settings_menu)
@@ -64,6 +68,14 @@ class MainWindow(QMainWindow):
         else:
             videos = os.path.join(os.path.expanduser("~"), "Videos")
             self.browser.navigate(videos if os.path.isdir(videos) else RECENT)
+
+    def _on_shared_likes(self):
+        """다른 기기(폰/TV)의 좋아요가 들어왔다."""
+        from .browser import FAVORITES
+        if self.browser.location == FAVORITES and self.stack.currentWidget() is self.browser:
+            self.browser.refresh()
+        self.browser.view.viewport().update()
+        self.player._refresh_like()
 
     # ------------------------------------------------------------ 화면 전환
     def play(self, playlist: core.Playlist):

@@ -241,7 +241,7 @@ class EntryDelegate(QStyledItemDelegate):
             if d > 0:
                 self._badge(p, thumb, core.fmt_time(d))
         p.setClipping(False)
-        if self.model.favorites.contains(e.path):
+        if self.model.favorites.contains(e.path, e.is_dir):
             icon("heart", HEART, 48).paint(p, QRect(thumb.right() - 26, thumb.y() + 6, 20, 20))
         text_r = QRect(r.x() + 8, thumb.bottom() + 6, r.width() - 16, r.bottom() - thumb.bottom() - 8)
         f = QFont(p.font())
@@ -291,7 +291,7 @@ class EntryDelegate(QStyledItemDelegate):
         p.setPen(QColor(TEXT_DIM))
         info_r = QRect(r.right() - right_w, r.y(), right_w - 30, r.height())
         p.drawText(info_r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "   ".join(info))
-        if self.model.favorites.contains(e.path):
+        if self.model.favorites.contains(e.path, e.is_dir):
             icon("heart", HEART, 48).paint(p, QRect(r.right() - 24, r.center().y() - 9, 18, 18))
 
 
@@ -325,6 +325,7 @@ class BrowserWidget(QWidget):
         self._search_results: list[core.Entry] = []
         self._scroll_memory: dict[str, int] = {}
         self._pending_select: str | None = None
+        self.shared = None  # SharedLikes (메인 창이 넣어 준다)
         self.loader = _Loader()
         self.loader.loaded.connect(self._on_loaded)
 
@@ -579,11 +580,15 @@ class BrowserWidget(QWidget):
             paths = self.history.recent()
             self.loader.load(lambda stop: stat_paths(paths, stop))
         elif loc == FAVORITES:
+            if self.shared is not None:
+                self.shared.sync_all()
             paths = self.favorites.paths()
             self.loader.load(lambda stop: stat_paths(paths, stop))
         elif loc == SEARCH:
             self._on_loaded(self.loader.token, self._search_results, "")
         else:
+            if self.shared is not None and loc.startswith("\\\\"):
+                self.shared.sync_soon(loc)
             self.loader.load(lambda stop: core.list_folder(loc))
 
     def _on_loaded(self, token: int, entries, error: str):
@@ -792,7 +797,7 @@ class BrowserWidget(QWidget):
             m.addAction(icon("play"), "재생", lambda: self._activate(idx))
             if e.kind == core.VIDEO and self.history.resume_position(e.path) > 0:
                 m.addAction("처음부터 재생", lambda: (self.history.forget(e.path), self._activate(idx)))
-        liked = self.favorites.contains(e.path)
+        liked = self.favorites.contains(e.path, e.is_dir)
         m.addAction(icon("heart" if liked else "heart_outline", HEART if liked else TEXT),
                     ("좋아요 취소" if liked else "좋아요") + "\tL", self._like_selected)
         m.addSeparator()
@@ -812,8 +817,9 @@ class BrowserWidget(QWidget):
         sel = self._selected()
         if not sel:
             return
+        liked = not all(self.favorites.contains(e.path, e.is_dir) for e in sel)
         for e in sel:
-            self.favorites.toggle(e.path)
+            self.favorites.set(e.path, liked, e.is_dir)
         if self.location == FAVORITES:
             self.refresh()
         self.view.viewport().update()
@@ -833,7 +839,7 @@ class BrowserWidget(QWidget):
             QMessageBox.warning(self, "이름 바꾸기", f"바꾸지 못했어요: {ex.strerror or ex}")
             return
         self.history.rename(e.path, new)
-        self.favorites.rename(e.path, new)
+        self.favorites.rename(e.path, new, e.is_dir)
         self.refresh()
 
     def _delete_selected(self):
@@ -862,8 +868,7 @@ class BrowserWidget(QWidget):
                     ok = False
             if ok:
                 self.history.forget(e.path)
-                if self.favorites.contains(e.path):
-                    self.favorites.toggle(e.path)
+                self.favorites.forget(e.path, e.is_dir)
             else:
                 failed.append(e.name)
         if failed:
