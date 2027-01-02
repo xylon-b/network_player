@@ -64,7 +64,7 @@ object LikesExport {
                 .onFailure { failed += unc(server) }
         }
         val phone = runCatching {
-            val dir = LocalFiles.downloadDir(context).apply { mkdirs() }
+            val dir = AppSettings.downloadDir(context).apply { mkdirs() }
             File(dir, FILE_NAME).apply { writeText(all.toString(), Charsets.UTF_8) }
         }.getOrNull()
         Outcome(ok, failed, phone, count)
